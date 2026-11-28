@@ -42,6 +42,14 @@ const catalogTopics = (path) => {
     .sort();
 };
 
+/** The versions a schema accepts: one `const`, or a closed `enum` while an older version is still supported. */
+const declaredVersions = (schema) => {
+  const { const: only, enum: list } = schema.properties.schemaVersion;
+  const versions = list ?? [only];
+  const valid = Array.isArray(versions) && versions.every((v) => Number.isInteger(v) && v >= 1);
+  return valid && new Set(versions).size === versions.length ? versions : [];
+};
+
 const describeAjvErrors = (errors) =>
   (errors ?? [])
     .map((error) => `${error.instancePath || '/'} ${error.message ?? error.keyword}`)
@@ -83,11 +91,8 @@ const checkContracts = () => {
       const schema = readJson(path);
       if (!schema.properties?.schemaVersion) {
         errors.push(`${path}: falta properties.schemaVersion`);
-      } else if (
-        !Number.isInteger(schema.properties.schemaVersion.const) ||
-        schema.properties.schemaVersion.const < 1
-      ) {
-        errors.push(`${path}: schemaVersion debe declarar un const entero mayor o igual a 1`);
+      } else if (declaredVersions(schema).length === 0) {
+        errors.push(`${path}: schemaVersion debe declarar un const, o un enum sin repetidos, de enteros mayores o iguales a 1`);
       }
       if (schema.properties?.type?.const !== topic) {
         errors.push(`${path}: properties.type.const debe ser ${topic}`);
@@ -114,6 +119,11 @@ const checkContracts = () => {
       checked += 1;
       if (message.type !== topic) {
         errors.push(`${examplePath}: type debe ser ${topic}`);
+      }
+      const versions = declaredVersions(schema);
+      const newest = Math.max(...versions);
+      if (versions.length > 0 && message.schemaVersion !== newest) {
+        errors.push(`${examplePath}: schemaVersion debe ser la versión más nueva del esquema (${newest})`);
       }
       if (!validate(message)) {
         errors.push(`${examplePath}: ${describeAjvErrors(validate.errors)}`);

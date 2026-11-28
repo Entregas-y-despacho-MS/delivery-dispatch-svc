@@ -24,7 +24,7 @@ El nombre de archivo es exactamente el nombre del tópico, por ejemplo `inventor
 | Dialecto | JSON Schema 2020-12. |
 | Sobre | Todo mensaje lleva `messageId` (UUID v7), `type`, `schemaVersion`, `source`, `occurredAt` y `data`. |
 | `type` | Cada esquema lo fija con `const` al nombre del tópico. |
-| `schemaVersion` | Entero desde 1. Versiona el contenido de `data`, no el nombre del tópico. Todo cambio incompatible sube la versión. |
+| `schemaVersion` | Entero desde 1. Versiona el contenido de `data`, no el nombre del tópico. Todo cambio incompatible sube la versión. Cada esquema fija una versión (`const`) o, mientras la anterior siga admitida, una lista cerrada (`enum`); el ejemplo usa la más nueva. |
 | Fechas | ISO-8601 en UTC con sufijo `Z` (`2026-10-07T14:03:00Z`). |
 | Unidades | Peso en kilogramos (`...Kg`), medidas en centímetros (`...Cm`), coordenadas WGS84 (`latitude`, `longitude`). |
 | Versión de registro | `data` lleva el ID original del registro, `updatedAt` y `recordVersion` creciente (idempotencia por versión). |
@@ -37,7 +37,7 @@ Un mensaje que no valida no crea ni modifica registros: se envía al tópico de 
 
 Se referencian con `$ref` a `envelope.schema.json#/$defs/<nombre>`:
 
-`messageId`, `topic`, `schemaVersion`, `source`, `dateTimeUtc`, `recordVersion`, `entityId`, `trackingCode`, `geoPoint`, `package`, `evidencePolicy`, `handlingCondition`.
+`messageId`, `topic`, `schemaVersion`, `source`, `dateTimeUtc`, `recordVersion`, `entityId`, `trackingCode`, `geoPoint`, `package`, `evidencePolicy`, `evidenceRef`, `handlingCondition`.
 
 `trackingCode` vive en el sobre para que ningún tópico dependa del esquema de otro.
 
@@ -64,7 +64,9 @@ Este es el catálogo de tópicos. Cada fila corresponde a `schemas/<tópico>.sch
 | `inventory.shipment.ready` | `inventory` | `packages` con medidas (cm) y peso (kg). `physicallyPacked` opcional (por defecto `false`), no gobierna la salida. `evidencePolicy` opcional. |
 | `inventory.shipment.updated` | `inventory` | `isReady: false` indica que el pedido deja de estar listo. |
 | `inventory.shipment.cancelled` | `inventory` | Retiro cancelado por Almacén. |
-| `inventory.return.requested` | `inventory` | RMA con contacto y dirección de recojo. Sprint 3. |
+| `inventory.return.requested` | `inventory` | RMA aprobado, con contacto y dirección de recojo. Versión 2 con `authorizationRequestId` obligatorio; la versión 1 sigue admitida sin correlación. |
+| `inventory.return.authorization_rejected` | `inventory` | Rechazo de una solicitud de autorización, con `reasonCode`. Nunca crea recojo. |
+| `inventory.return.cancelled` | `inventory` | Confirma la cancelación de un RMA aprobado; solo entonces se cancela la parada. |
 | `inventory.receipt.confirmed` | `inventory` | `referenceType` (`rma` o `purchase_order`) y cantidades aceptadas, faltantes y dañadas. |
 | `procurement.pickup.requested` | `procurement` | Crea un `supplier_pickup`; dirección, almacén y horario opcionales: si falta uno imprescindible, queda en `address_review`. Estimaciones en kg y m³; `transportConditions` admite condiciones especiales como fragilidad o temperatura. |
 | `procurement.pickup.updated` | `procurement` | Cada bloque enviado reemplaza completo al anterior; exige al menos un cambio. Solo se aplica a despachos `pending`, `address_review` o `scheduled`; `transportConditions` reemplaza la lista anterior al enviarse. |
@@ -83,7 +85,10 @@ Este es el catálogo de tópicos. Cada fila corresponde a `schemas/<tópico>.sch
 | `dispatch.transfer.incident_reported` | Marketplace / Compras | `reasonCode` del catálogo `incident_reasons` y `nextStep` decidido por Despacho. |
 | `dispatch.delivery_complaint.received` | CRM (simulador) | Acuse de un reclamo persistido; `correlationMessageId` es el `messageId` del reclamo. |
 | `dispatch.delivery_complaint.rejected` | CRM (simulador) | Acuse de rechazo con `rejectionCode` estable (enum cerrado). `field` solo con `schema_invalid`; `caseVersion` solo junto a `crmCaseId`. |
-| `dispatch.rma.authorization_requested` | Inventarios | Dictamen `request_RMA` de un reclamo (ES-45). `authorizationRequestId` es el `messageId`. Pide autorizar la devolución: no crea recojo, que nace después con `inventory.return.requested`. Sin datos personales. |
+| `dispatch.rma.authorization_requested` | Inventarios | Dictamen `request_RMA` de un reclamo (ES-45). `authorizationRequestId` es el `messageId`. Pide autorizar la devolución: no crea recojo, que nace después con `inventory.return.requested`. `complaintId` y `evidenceRefs` son opcionales por ahora. Sin datos personales. |
+| `dispatch.return_authorization.cancel_requested` | Inventarios | Pide cancelar un RMA aprobado. La parada no se cancela hasta `inventory.return.cancelled`. |
+| `dispatch.return_pickup.status_changed` | Inventarios | `planned`, `picked_up`, `pickup_failed`, `arrived` o `cancelled`; los dos últimos de fallo y cancelación exigen `reasonCode`. |
+| `dispatch.return_pickup.exception_reported` | Inventarios | Bultos o cantidades distintos de los del RMA, con evidencia por referencia interna y el siguiente paso requerido. |
 
 ### Reclamos de CRM (`crm.delivery_complaint.*` / `dispatch.delivery_complaint.*`)
 
@@ -104,6 +109,81 @@ No hay integración con un CRM real: un simulador publica el reclamo y Despachos
   | `dispatch_reference_ambiguous` | La referencia no resuelve una sola parada. |
 
 - **Privacidad.** Ni el reclamo ni los acuses llevan datos personales, conversación comercial, credenciales ni evidencia binaria; la evidencia se consulta por referencia autorizada.
+
+## Devolución con autorización de Inventarios (RMA)
+
+Inventarios es el único que aprueba o rechaza una devolución. Estos contratos están definidos y validados con los
+ejemplos; **definir un contrato no implica que Despachos ya lo emita o lo consuma** (ver la columna «En el servicio»).
+No hay interoperabilidad real confirmada con el Inventarios de otro equipo.
+
+### Productor, consumidor, versión y fallos
+
+| Tópico | Produce → consume | Versión | Si no se puede entregar o procesar | En el servicio |
+|---|---|---|---|---|
+| `dispatch.rma.authorization_requested` | Despachos → Inventarios | 1 | outbox | se emite, sin `complaintId` ni `evidenceRefs` |
+| `inventory.return.requested` | Inventarios → Despachos | 1 y 2 | `inventory.return.requested.dead-letter` | se consume sin usar `authorizationRequestId` |
+| `inventory.return.authorization_rejected` | Inventarios → Despachos | 1 | `inventory.return.authorization_rejected.dead-letter` | sin consumidor |
+| `dispatch.return_authorization.cancel_requested` | Despachos → Inventarios | 1 | outbox | sin emisor |
+| `inventory.return.cancelled` | Inventarios → Despachos | 1 | `inventory.return.cancelled.dead-letter` | sin consumidor |
+| `dispatch.return_pickup.status_changed` | Despachos → Inventarios | 1 | outbox | sin emisor |
+| `dispatch.return_pickup.exception_reported` | Despachos → Inventarios | 1 | outbox | sin emisor |
+| `inventory.receipt.confirmed` | Inventarios → Despachos | 1 | `inventory.receipt.confirmed.dead-letter` | se consume |
+
+- **Outbox** (mensajes de Despachos): reintentos de «Publicación y entrega»; vencidos, el mensaje queda `failed` con
+  alerta. La suscripción y su dead-letter los crea quien consume.
+- **Dead-letter** (mensajes de Inventarios): el que no cumple el esquema va ahí con el detalle; el que falla al
+  procesarse se reintenta y, agotadas las entregas de la suscripción (5 en el entorno local), también.
+- Para un tópico sin consumidor, el entorno local crea la suscripción y los mensajes quedan retenidos sin procesar.
+
+### Permisos (mínimos, en Pub/Sub)
+
+| Quién | Permiso |
+|---|---|
+| Quien produce el tópico | `roles/pubsub.publisher` sobre ese tópico |
+| Quien consume | `roles/pubsub.subscriber` sobre su suscripción |
+| Agente de servicio de Pub/Sub, en suscripciones con dead-letter | `publisher` sobre el dead-letter y `subscriber` sobre la suscripción de origen |
+
+Nadie publica en los tópicos del otro. La asignación en el proyecto real de GCP no está verificada.
+
+### Identificadores y versiones
+
+| Campo | Regla |
+|---|---|
+| `authorizationRequestId` | `messageId` de la solicitud. Inventarios lo devuelve en el rechazo y en la aprobación v2. |
+| `complaintId`, `crmCaseId`, `dispatchId` | El reclamo y el despacho **entregado** reclamado. |
+| `rmaId` | Lo asigna Inventarios. |
+| `pickupDispatchId` | La orden de recojo en Despachos, distinta de `dispatchId`. |
+| Correlación en mensajes del recojo | `authorizationRequestId`, `complaintId`, `crmCaseId` y `dispatchId` van los cuatro (RMA nacido de un reclamo) o ninguno. En la solicitud de cancelación son obligatorios. |
+
+Cada `recordVersion` es creciente dentro de su secuencia; se ignora uno menor o igual al ya procesado y un
+`messageId` repetido no repite efectos.
+
+| Secuencia | Se cuenta por | Mensajes |
+|---|---|---|
+| Decisión | `authorizationRequestId` | `authorization_rejected` |
+| RMA (la asigna Inventarios) | `rmaId` | `inventory.return.requested` e `inventory.return.cancelled` |
+| Recepción | `receiptId` | `inventory.receipt.confirmed` |
+| Solicitud de cancelación | `rmaId` | `cancel_requested` |
+| Recojo (la asigna Despachos) | `pickupDispatchId` | `status_changed` y `exception_reported` |
+
+### Casos y mensajes
+
+| Caso | Mensajes |
+|---|---|
+| Aprobación | `inventory.return.requested` v2 |
+| Rechazo | `inventory.return.authorization_rejected`; no hay recojo |
+| Recojo fallido (cliente ausente, etc.) | `status_changed` con `pickup_failed` y `reasonCode`; el RMA sigue abierto |
+| Discrepancia de bultos o cantidades | `exception_reported`; no se marca `picked_up` |
+| Actualización | `inventory.return.requested` con `recordVersion` mayor, sobre la misma parada |
+| Cancelación | `cancel_requested`, y se cancela solo al llegar `inventory.return.cancelled` |
+| Recepción en Almacén | `inventory.receipt.confirmed` con `referenceType: rma` (en minúsculas) y `referenceId: rmaId` |
+
+### Diferencias con el nombre o el estado pedidos
+
+- La solicitud se llama `dispatch.rma.authorization_requested`, no `dispatch.return_authorization.requested`: el nombre
+  ya estaba en uso cuando se definió el resto del contrato.
+- `complaintId` y `evidenceRefs` de la solicitud son opcionales para que la emisión actual siga siendo válida. Deben
+  pasar a obligatorios (con una versión nueva) cuando se envíen.
 
 ## Publicación y entrega
 

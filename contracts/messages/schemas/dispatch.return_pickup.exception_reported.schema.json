@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.delivery-dispatch.local/messages/schemas/dispatch.return_pickup.exception_reported.schema.json",
+  "title": "dispatch.return_pickup.exception_reported",
+  "description": "Los bultos o cantidades del recojo no coinciden con el RMA. Lo que no se retiró no se marca como recogido. Inventarios puede responder con una nueva versión de `inventory.return.requested`. Sin datos personales.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "dispatch.return_pickup.exception_reported"
+    },
+    "source": {
+      "const": "dispatch"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "rmaId",
+        "pickupDispatchId",
+        "recordVersion",
+        "incidentId",
+        "reasonCode",
+        "items",
+        "nextStep",
+        "reportedAt"
+      ],
+      "properties": {
+        "authorizationRequestId": {
+          "description": "Solicitud de autorización a la que pertenece el RMA.",
+          "$ref": "../envelope.schema.json#/$defs/messageId"
+        },
+        "complaintId": {
+          "description": "Reclamo en Despachos.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "crmCaseId": {
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "dispatchId": {
+          "description": "Despacho entregado sobre el que se reclamó (no es el recojo).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "rmaId": {
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "pickupDispatchId": {
+          "description": "Orden de recojo en Despachos.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "recordVersion": {
+          "description": "Versión creciente por recojo, compartida con `dispatch.return_pickup.status_changed`.",
+          "$ref": "../envelope.schema.json#/$defs/recordVersion"
+        },
+        "incidentId": {
+          "description": "Incidencia registrada en Despachos.",
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "reasonCode": {
+          "description": "Motivo de la discrepancia.",
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,39}$"
+        },
+        "items": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 100,
+          "items": {
+            "$ref": "#/$defs/item"
+          }
+        },
+        "evidenceRefs": {
+          "description": "Referencias internas de evidencia. Son identificadores opacos, nunca URL ni contenido: Inventarios la pide por un acceso autorizado.",
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "../envelope.schema.json#/$defs/evidenceRef"
+          }
+        },
+        "nextStep": {
+          "description": "Lo que Despachos necesita para seguir. El flujo queda bloqueado hasta la instrucción de Inventarios.",
+          "type": "string",
+          "enum": [
+            "await_new_instructions",
+            "request_cancellation"
+          ]
+        },
+        "reportedAt": {
+          "$ref": "../envelope.schema.json#/$defs/dateTimeUtc"
+        }
+      },
+      "dependentRequired": {
+        "authorizationRequestId": [
+          "complaintId",
+          "crmCaseId",
+          "dispatchId"
+        ],
+        "complaintId": [
+          "authorizationRequestId",
+          "crmCaseId",
+          "dispatchId"
+        ],
+        "crmCaseId": [
+          "authorizationRequestId",
+          "complaintId",
+          "dispatchId"
+        ],
+        "dispatchId": [
+          "authorizationRequestId",
+          "complaintId",
+          "crmCaseId"
+        ]
+      },
+      "additionalProperties": false
+    },
+    "item": {
+      "description": "Bulto o producto con diferencia, identificado por `packageId` o `itemCode`, exactamente uno.",
+      "type": "object",
+      "required": [
+        "expectedQuantity",
+        "observedQuantity"
+      ],
+      "properties": {
+        "packageId": {
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "itemCode": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64
+        },
+        "expectedQuantity": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "observedQuantity": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "packageId": true
+          },
+          "required": [
+            "packageId"
+          ]
+        },
+        {
+          "properties": {
+            "itemCode": true
+          },
+          "required": [
+            "itemCode"
+          ]
+        }
+      ],
+      "additionalProperties": false
+    }
+  }
+}

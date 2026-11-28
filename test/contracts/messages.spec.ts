@@ -73,9 +73,15 @@ describe('contratos de mensajes: carpeta contracts/messages', () => {
     it('fija type, source y schemaVersion del sobre', () => {
       expect(schema.properties.type.const).toBe(topic);
       expect(schema.properties.source.const).toEqual(expect.any(String));
-      expect(schema.properties.schemaVersion.const).toEqual(expect.any(Number));
-      expect(schema.properties.schemaVersion.const).toBeGreaterThanOrEqual(1);
-      expect(Number.isInteger(schema.properties.schemaVersion.const)).toBe(true);
+      // One fixed version, or a closed list while an older one is still accepted.
+      const { const: only, enum: list } = schema.properties.schemaVersion;
+      const versions: unknown[] = list ?? [only];
+      expect(versions.length).toBeGreaterThan(0);
+      for (const version of versions) {
+        expect(Number.isInteger(version)).toBe(true);
+        expect(version as number).toBeGreaterThanOrEqual(1);
+      }
+      expect(example(topic).schemaVersion).toBe(Math.max(...(versions as number[])));
     });
 
     it('prohíbe campos no declarados en data', () => {
@@ -353,5 +359,102 @@ describe('contratos de mensajes: reglas de negocio', () => {
       m.data.attempt = 4;
     });
     expect(validate('dispatch.sync.requested', fourth)).toBe(false);
+  });
+
+  // ST-308.1: contract between Dispatch and Inventory for returns.
+  describe('devolución con autorización de Inventarios (ST-308.1)', () => {
+    const correlation = ['authorizationRequestId', 'complaintId', 'crmCaseId', 'dispatchId'];
+
+    it('la aprobación admite la versión 1 sin solicitud y exige la solicitud en la versión 2', () => {
+      const topic = 'inventory.return.requested';
+      const legacy = mutated(topic, (m) => {
+        m.schemaVersion = 1;
+        delete m.data.authorizationRequestId;
+      });
+      expect(validate(topic, legacy)).toBe(true);
+      expect(validate(topic, example(topic))).toBe(true);
+      expect(validate(topic, mutated(topic, (m) => { delete m.data.authorizationRequestId; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { m.schemaVersion = 1; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { m.data.authorizationRequestId = 'req-1'; }))).toBe(false);
+    });
+
+    it('una actualización es la misma aprobación con una versión de registro mayor', () => {
+      const topic = 'inventory.return.requested';
+      const update = mutated(topic, (m) => {
+        m.data.recordVersion += 1;
+        m.data.pickupAddress.line = 'Dirección corregida';
+      });
+      expect(validate(topic, update)).toBe(true);
+    });
+
+    it('la aprobación correlacionada y el rechazo responden a la solicitud del ejemplo', () => {
+      const id = example('dispatch.rma.authorization_requested').data.authorizationRequestId;
+      expect(example('inventory.return.requested').data.authorizationRequestId).toBe(id);
+      expect(example('inventory.return.authorization_rejected').data.authorizationRequestId).toBe(id);
+    });
+
+    it('la solicitud sigue válida sin los campos nuevos y admite referencias, no URL', () => {
+      const topic = 'dispatch.rma.authorization_requested';
+      expect(validate(topic, example(topic))).toBe(true);
+      expect(validate(topic, mutated(topic, (m) => { m.data.complaintId = 57; m.data.evidenceRefs = ['evidence:7f3a2c91']; }))).toBe(true);
+      for (const bad of ['https://host/a.jpg', '/uploads/a.jpg', 'foto uno', 'data:image/png;base64,AAAA']) {
+        expect(validate(topic, mutated(topic, (m) => { m.data.evidenceRefs = [bad]; }))).toBe(false);
+      }
+    });
+
+    it('la recepción de un RMA se correlaciona por referenceType rma y referenceId', () => {
+      const topic = 'inventory.receipt.confirmed';
+      for (const result of ['complete', 'with_differences', 'rejected']) {
+        expect(validate(topic, mutated(topic, (m) => {
+          m.data.referenceType = 'rma';
+          m.data.referenceId = 'RMA-2026-000341';
+          m.data.result = result;
+        }))).toBe(true);
+      }
+    });
+
+    describe.each(['dispatch.return_pickup.status_changed', 'dispatch.return_pickup.exception_reported'])('%s', (topic) => {
+      it('lleva la correlación del reclamo completa o ninguna', () => {
+        expect(validate(topic, mutated(topic, (m) => { for (const key of correlation) delete m.data[key]; }))).toBe(true);
+        for (const key of correlation) {
+          expect(validate(topic, mutated(topic, (m) => { delete m.data[key]; }))).toBe(false);
+        }
+      });
+
+      it('exige RMA, recojo y versión, y no admite datos personales', () => {
+        for (const key of ['rmaId', 'pickupDispatchId', 'recordVersion']) {
+          expect(validate(topic, mutated(topic, (m) => { delete m.data[key]; }))).toBe(false);
+        }
+        expect(validate(topic, mutated(topic, (m) => { m.data.contactPhone = '+59170000000'; }))).toBe(false);
+      });
+    });
+
+    it.each([['planned', false], ['picked_up', false], ['arrived', false], ['pickup_failed', true], ['cancelled', true]])(
+      'el estado %s exige causal: %s',
+      (status, needsReason) => {
+        const topic = 'dispatch.return_pickup.status_changed';
+        const without = mutated(topic, (m) => { m.data.status = status; delete m.data.reasonCode; });
+        expect(validate(topic, without)).toBe(!needsReason);
+        expect(validate(topic, mutated(topic, (m) => { m.data.status = status; }))).toBe(true);
+      },
+    );
+
+    it('una discrepancia necesita ítems con cantidades esperadas y observadas', () => {
+      const topic = 'dispatch.return_pickup.exception_reported';
+      expect(validate(topic, mutated(topic, (m) => { m.data.items = []; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { delete m.data.items[0].observedQuantity; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { m.data.items[0].observedQuantity = -1; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { m.data.nextStep = 'continue'; }))).toBe(false);
+    });
+
+    it('pedir una cancelación y confirmarla son mensajes distintos y de distinto emisor', () => {
+      const request = 'dispatch.return_authorization.cancel_requested';
+      for (const key of [...correlation, 'cancellationRequestId', 'rmaId', 'recordVersion', 'reasonCode']) {
+        expect(validate(request, mutated(request, (m) => { delete m.data[key]; }))).toBe(false);
+      }
+      const confirm = 'inventory.return.cancelled';
+      expect(validate(confirm, mutated(confirm, (m) => { m.source = 'dispatch'; }))).toBe(false);
+      expect(validate(confirm, mutated(confirm, (m) => { delete m.data.cancellationRequestId; delete m.data.authorizationRequestId; }))).toBe(true);
+    });
   });
 });

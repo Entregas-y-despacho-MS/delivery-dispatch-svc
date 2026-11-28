@@ -1,0 +1,22 @@
+{
+  "description": "Un recojo fallido necesita causal.",
+  "expectedErrorPath": "/data",
+  "message": {
+    "messageId": "019aa1c0-0003-7a10-8b21-5c1d9e2f4a03",
+    "type": "dispatch.return_pickup.status_changed",
+    "schemaVersion": 1,
+    "source": "dispatch",
+    "occurredAt": "2026-11-24T15:30:05Z",
+    "data": {
+      "rmaId": "RMA-2026-000341",
+      "authorizationRequestId": "019a9a3e-6b21-7c48-9d15-3e8a4f1b7c52",
+      "complaintId": 57,
+      "crmCaseId": "CRM-CASE-2026-000871",
+      "dispatchId": 482,
+      "pickupDispatchId": 913,
+      "recordVersion": 2,
+      "status": "pickup_failed",
+      "changedAt": "2026-11-24T15:30:00Z"
+    }
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "messageId": "019aa211-2b40-7d33-a901-77c4e8b10a55",
+  "type": "dispatch.return_authorization.cancel_requested",
+  "schemaVersion": 1,
+  "source": "dispatch",
+  "occurredAt": "2026-11-24T16:10:00Z",
+  "data": {
+    "cancellationRequestId": "019aa211-2b40-7d33-a901-77c4e8b10a55",
+    "authorizationRequestId": "019a9a3e-6b21-7c48-9d15-3e8a4f1b7c52",
+    "complaintId": 57,
+    "crmCaseId": "CRM-CASE-2026-000871",
+    "dispatchId": 482,
+    "rmaId": "RMA-2026-000341",
+    "pickupDispatchId": 913,
+    "recordVersion": 1,
+    "reasonCode": "CUSTOMER_WITHDREW",
+    "requestedAt": "2026-11-24T16:10:00Z"
+  }
+}

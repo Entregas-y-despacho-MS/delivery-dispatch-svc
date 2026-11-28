@@ -2,15 +2,18 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.delivery-dispatch.local/messages/schemas/inventory.return.requested.schema.json",
   "title": "inventory.return.requested",
-  "description": "Devolución aprobada (RMA) que requiere recojo en el domicilio del cliente. Despachos crea una orden de recojo en pickup_scheduled con destino en el almacén indicado.",
+  "description": "Devolución aprobada (RMA) que requiere recojo en el domicilio del cliente. Despachos crea una orden de recojo en pickup_scheduled con destino en el almacén indicado. Solo se publica cuando Inventarios aprobó. La versión 2 correlaciona con la solicitud mediante `authorizationRequestId`; la versión 1 sigue admitida sin correlación.",
   "type": "object",
   "allOf": [{ "$ref": "../envelope.schema.json" }],
   "properties": {
     "type": { "const": "inventory.return.requested" },
     "source": { "const": "inventory" },
-    "schemaVersion": { "const": 1 },
+    "schemaVersion": { "type": "integer", "enum": [1, 2] },
     "data": { "$ref": "#/$defs/data" }
   },
+  "if": { "properties": { "schemaVersion": { "const": 2 } }, "required": ["schemaVersion"] },
+  "then": { "properties": { "data": { "type": "object", "properties": { "authorizationRequestId": true }, "required": ["authorizationRequestId"] } } },
+  "else": { "properties": { "data": { "type": "object", "properties": { "authorizationRequestId": false } } } },
   "$defs": {
     "data": {
       "type": "object",
@@ -25,6 +28,10 @@
           "$ref": "../envelope.schema.json#/$defs/entityId"
         },
         "recordVersion": { "$ref": "../envelope.schema.json#/$defs/recordVersion" },
+        "authorizationRequestId": {
+          "description": "Solo versión 2, donde es obligatorio: la solicitud (`dispatch.rma.authorization_requested`) que esta aprobación responde. Un RMA en versión 1 no se asocia a un reclamo.",
+          "$ref": "../envelope.schema.json#/$defs/messageId"
+        },
         "updatedAt": { "$ref": "../envelope.schema.json#/$defs/dateTimeUtc" },
         "approvedAt": { "$ref": "../envelope.schema.json#/$defs/dateTimeUtc" },
         "warehouseId": {
