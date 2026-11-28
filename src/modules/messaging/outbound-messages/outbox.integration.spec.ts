@@ -132,6 +132,88 @@ describe.skipIf(!PORT)('outbox against PostgreSQL', () => {
         expect(await row(envelope.messageId)).toMatchObject({ status: 'pending', attempts: 0 });
     });
 
+    describe('complaint updates (ST-299.2)', () => {
+        const UPDATED = 'dispatch.delivery_complaint.updated';
+        const crmCaseId = `CRM-IT-${Date.now()}`;
+        /** The contract example is a receipt; a status before the approval cannot carry the RMA fields, so they are dropped. */
+        const withoutRma = (data: Record<string, unknown>): Record<string, unknown> => {
+            const { rmaId: _rma, pickupDispatchId: _pickup, receiptId: _receipt, ...rest } = data;
+            return rest;
+        };
+        const newUpdated = (recordVersion: number, patch: Record<string, unknown> = {}): MessageEnvelope => {
+            const base = patch['status'] === undefined ? exampleData(UPDATED) : withoutRma(exampleData(UPDATED));
+            const envelope = buildEnvelope({
+                type: UPDATED,
+                source: 'dispatch',
+                data: { ...base, crmCaseId, recordVersion, ...patch },
+            });
+            created.push(envelope.messageId);
+            return envelope;
+        };
+        const correlation = (recordVersion: number) => ({ crmCaseId, recordVersion });
+        const count = async (version: number): Promise<number> =>
+            Number(
+                (
+                    (await dataSource.query(
+                        `SELECT count(*) AS n FROM outbound_messages WHERE crm_case_id = $1 AND record_version = $2`,
+                        [crmCaseId, version],
+                    )) as { n: string }[]
+                )[0].n,
+            );
+
+        it('stores the case and the version and leaves nothing behind when the transaction rolls back', async () => {
+            const envelope = newUpdated(1);
+
+            await expect(
+                dataSource.transaction(async (manager) => {
+                    await outbox().enqueue(envelope, { manager, correlation: correlation(1) });
+                    throw new Error('business failure');
+                }),
+            ).rejects.toThrow('business failure');
+
+            expect(await count(1)).toBe(0);
+        });
+
+        it('queues one message per (case, version) even when the repeat carries another messageId', async () => {
+            const first = newUpdated(1);
+            const repeat = newUpdated(1);
+
+            const queued = await outbox().enqueue(first, { correlation: correlation(1) });
+            const again = await outbox().enqueue(repeat, { correlation: correlation(1) });
+
+            expect(queued).toBe(true);
+            expect(again).toBe(false);
+            expect(await count(1)).toBe(1);
+            expect(await row(repeat.messageId)).toBeUndefined();
+        });
+
+        it('keeps the versions of one case side by side and publishes the oldest first', async () => {
+            const v1 = newUpdated(1);
+            const v2 = newUpdated(2, { status: 'no_return_required' });
+            await outbox().enqueue(v1, { correlation: correlation(1) });
+            await outbox().enqueue(v2, { correlation: correlation(2) });
+            const bus = brokerThatWorks();
+
+            await publisher(bus).publishPending();
+
+            const sentVersions = bus.publish.mock.calls
+                .filter(([topic]) => topic === UPDATED)
+                .map(([, payload]) => (payload as MessageEnvelope).data['recordVersion']);
+            expect(sentVersions.slice(0, 2)).toEqual([1, 2]);
+        });
+
+        it('leaves the correlation empty for messages that have none', async () => {
+            const envelope = newDeparted();
+            await outbox().enqueue(envelope);
+
+            const [stored] = (await dataSource.query(
+                `SELECT crm_case_id, record_version, last_error FROM outbound_messages WHERE message_id = $1`,
+                [envelope.messageId],
+            )) as { crm_case_id: string | null; record_version: number | null; last_error: string | null }[];
+            expect(stored).toEqual({ crm_case_id: null, record_version: null, last_error: null });
+        });
+    });
+
     it('publishes a pending message, marks it sent and does not publish it again', async () => {
         const envelope = newDeparted();
         await outbox().enqueue(envelope);
