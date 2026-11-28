@@ -73,9 +73,15 @@ describe('contratos de mensajes: carpeta contracts/messages', () => {
     it('fija type, source y schemaVersion del sobre', () => {
       expect(schema.properties.type.const).toBe(topic);
       expect(schema.properties.source.const).toEqual(expect.any(String));
-      expect(schema.properties.schemaVersion.const).toEqual(expect.any(Number));
-      expect(schema.properties.schemaVersion.const).toBeGreaterThanOrEqual(1);
-      expect(Number.isInteger(schema.properties.schemaVersion.const)).toBe(true);
+      // One fixed version, or a closed list while an older one is still accepted.
+      const { const: only, enum: list } = schema.properties.schemaVersion;
+      const versions: unknown[] = list ?? [only];
+      expect(versions.length).toBeGreaterThan(0);
+      for (const version of versions) {
+        expect(Number.isInteger(version)).toBe(true);
+        expect(version as number).toBeGreaterThanOrEqual(1);
+      }
+      expect(example(topic).schemaVersion).toBe(Math.max(...(versions as number[])));
     });
 
     it('prohíbe campos no declarados en data', () => {
@@ -358,6 +364,34 @@ describe('contratos de mensajes: reglas de negocio', () => {
   // ST-308.1: contract between Dispatch and Inventory for returns.
   describe('devolución con autorización de Inventarios (ST-308.1)', () => {
     const correlation = ['authorizationRequestId', 'complaintId', 'crmCaseId', 'dispatchId'];
+
+    it('la aprobación admite la versión 1 sin solicitud y exige la solicitud en la versión 2', () => {
+      const topic = 'inventory.return.requested';
+      const legacy = mutated(topic, (m) => {
+        m.schemaVersion = 1;
+        delete m.data.authorizationRequestId;
+      });
+      expect(validate(topic, legacy)).toBe(true);
+      expect(validate(topic, example(topic))).toBe(true);
+      expect(validate(topic, mutated(topic, (m) => { delete m.data.authorizationRequestId; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { m.schemaVersion = 1; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { m.data.authorizationRequestId = 'req-1'; }))).toBe(false);
+    });
+
+    it('una actualización es la misma aprobación con una versión de registro mayor', () => {
+      const topic = 'inventory.return.requested';
+      const update = mutated(topic, (m) => {
+        m.data.recordVersion += 1;
+        m.data.pickupAddress.line = 'Dirección corregida';
+      });
+      expect(validate(topic, update)).toBe(true);
+    });
+
+    it('la aprobación correlacionada y el rechazo responden a la solicitud del ejemplo', () => {
+      const id = example('dispatch.rma.authorization_requested').data.authorizationRequestId;
+      expect(example('inventory.return.requested').data.authorizationRequestId).toBe(id);
+      expect(example('inventory.return.authorization_rejected').data.authorizationRequestId).toBe(id);
+    });
 
     it('la solicitud sigue válida sin los campos nuevos y admite referencias, no URL', () => {
       const topic = 'dispatch.rma.authorization_requested';

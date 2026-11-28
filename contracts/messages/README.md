@@ -24,7 +24,7 @@ El nombre de archivo es exactamente el nombre del tópico, por ejemplo `inventor
 | Dialecto | JSON Schema 2020-12. |
 | Sobre | Todo mensaje lleva `messageId` (UUID v7), `type`, `schemaVersion`, `source`, `occurredAt` y `data`. |
 | `type` | Cada esquema lo fija con `const` al nombre del tópico. |
-| `schemaVersion` | Entero desde 1. Versiona el contenido de `data`, no el nombre del tópico. Todo cambio incompatible sube la versión. |
+| `schemaVersion` | Entero desde 1. Versiona el contenido de `data`, no el nombre del tópico. Todo cambio incompatible sube la versión. Cada esquema fija una versión (`const`) o, mientras la anterior siga admitida, una lista cerrada (`enum`); el ejemplo usa la más nueva. |
 | Fechas | ISO-8601 en UTC con sufijo `Z` (`2026-10-07T14:03:00Z`). |
 | Unidades | Peso en kilogramos (`...Kg`), medidas en centímetros (`...Cm`), coordenadas WGS84 (`latitude`, `longitude`). |
 | Versión de registro | `data` lleva el ID original del registro, `updatedAt` y `recordVersion` creciente (idempotencia por versión). |
@@ -64,7 +64,7 @@ Este es el catálogo de tópicos. Cada fila corresponde a `schemas/<tópico>.sch
 | `inventory.shipment.ready` | `inventory` | `packages` con medidas (cm) y peso (kg). `physicallyPacked` opcional (por defecto `false`), no gobierna la salida. `evidencePolicy` opcional. |
 | `inventory.shipment.updated` | `inventory` | `isReady: false` indica que el pedido deja de estar listo. |
 | `inventory.shipment.cancelled` | `inventory` | Retiro cancelado por Almacén. |
-| `inventory.return.requested` | `inventory` | RMA con contacto y dirección de recojo. Sprint 3. |
+| `inventory.return.requested` | `inventory` | RMA aprobado, con contacto y dirección de recojo. Versión 2 con `authorizationRequestId` obligatorio; la versión 1 sigue admitida sin correlación. |
 | `inventory.return.authorization_rejected` | `inventory` | Rechazo de una solicitud de autorización, con `reasonCode`. Nunca crea recojo. |
 | `inventory.return.cancelled` | `inventory` | Confirma la cancelación de un RMA aprobado; solo entonces se cancela la parada. |
 | `inventory.receipt.confirmed` | `inventory` | `referenceType` (`rma` o `purchase_order`) y cantidades aceptadas, faltantes y dañadas. |
