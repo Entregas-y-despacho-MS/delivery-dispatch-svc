@@ -1,0 +1,19 @@
+{
+  "messageId": "019aa1c0-1003-7c10-8a11-4b2c9d3e5f03",
+  "type": "dispatch.delivery_complaint.updated",
+  "schemaVersion": 1,
+  "source": "dispatch",
+  "occurredAt": "2026-11-24T15:30:07Z",
+  "data": {
+    "crmCaseId": "CRM-CASE-2026-000871",
+    "complaintId": 57,
+    "dispatchId": 482,
+    "caseVersion": 1,
+    "recordVersion": 5,
+    "status": "pickup_failed",
+    "changedAt": "2026-11-24T15:30:00Z",
+    "rmaId": "RMA-2026-000341",
+    "pickupDispatchId": 913,
+    "reasonCode": "CUSTOMER_ABSENT"
+  }
+}

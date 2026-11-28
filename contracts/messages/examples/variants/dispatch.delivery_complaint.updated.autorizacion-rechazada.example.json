@@ -1,0 +1,17 @@
+{
+  "messageId": "019a9f10-1004-7c10-8a11-4b2c9d3e5f04",
+  "type": "dispatch.delivery_complaint.updated",
+  "schemaVersion": 1,
+  "source": "dispatch",
+  "occurredAt": "2026-11-23T13:05:05Z",
+  "data": {
+    "crmCaseId": "CRM-CASE-2026-000871",
+    "complaintId": 57,
+    "dispatchId": 482,
+    "caseVersion": 1,
+    "recordVersion": 3,
+    "status": "authorization_rejected",
+    "changedAt": "2026-11-23T13:05:00Z",
+    "reasonCode": "OUT_OF_WARRANTY"
+  }
+}

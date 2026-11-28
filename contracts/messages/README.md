@@ -85,6 +85,7 @@ Este es el catálogo de tópicos. Cada fila corresponde a `schemas/<tópico>.sch
 | `dispatch.transfer.incident_reported` | Marketplace / Compras | `reasonCode` del catálogo `incident_reasons` y `nextStep` decidido por Despacho. |
 | `dispatch.delivery_complaint.received` | CRM (simulador) | Acuse de un reclamo persistido; `correlationMessageId` es el `messageId` del reclamo. |
 | `dispatch.delivery_complaint.rejected` | CRM (simulador) | Acuse de rechazo con `rejectionCode` estable (enum cerrado). `field` solo con `schema_invalid`; `caseVersion` solo junto a `crmCaseId`. |
+| `dispatch.delivery_complaint.updated` | CRM (simulador) | Estado vigente de un reclamo: investigación, decisión, autorización, recojo y recepción. Se ordena por `recordVersion`. |
 | `dispatch.rma.authorization_requested` | Inventarios | Dictamen `request_RMA` de un reclamo (ES-45). `authorizationRequestId` es el `messageId`. Pide autorizar la devolución: no crea recojo, que nace después con `inventory.return.requested`. `complaintId` y `evidenceRefs` son opcionales por ahora. Sin datos personales. |
 | `dispatch.return_authorization.cancel_requested` | Inventarios | Pide cancelar un RMA aprobado. La parada no se cancela hasta `inventory.return.cancelled`. |
 | `dispatch.return_pickup.status_changed` | Inventarios | `planned`, `picked_up`, `pickup_failed`, `arrived` o `cancelled`; los dos últimos de fallo y cancelación exigen `reasonCode`. |
