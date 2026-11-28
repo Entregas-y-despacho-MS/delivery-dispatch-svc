@@ -122,6 +122,12 @@ describe('/complaint-cases (e2e, ST-45.2)', () => {
         `SELECT message_id, type, payload FROM outbound_messages WHERE type = $1 AND payload->'data'->>'crmCaseId' = $2`,
         [RMA_TOPIC, crmCaseId],
     );
+    /** One evidence record of a dispatch, with data that must never leave in the message. Returns its id. */
+    const addEvidence = async (dispatchId: number, type: 'photo' | 'signature' | 'otp', createdAt: string): Promise<string> => (await db.query(
+        `INSERT INTO delivery_evidences (delivery_evidence_id, dispatch_id, type, file_url, captured_at, receiver_name, receiver_document, created_at)
+         VALUES (gen_random_uuid(), $1, $2, $3, $4, 'Receptor Privado', 'CI-998877', $4) RETURNING delivery_evidence_id`,
+        [dispatchId, type, type === 'otp' ? null : `https://storage.example.com/secret/${type}.jpg`, createdAt],
+    ))[0].delivery_evidence_id as string;
     const dbCase = async (caseId: number) => (await db.query(
         `SELECT investigation_status, verdict, assigned_user_id, authorization_request_id, rma_id, case_version
            FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`, [caseId]))[0];
@@ -383,6 +389,51 @@ describe('/complaint-cases (e2e, ST-45.2)', () => {
             expect(await db.query(`SELECT 1 FROM dispatches WHERE source_order_ref = $1`, [fx.ref])).toHaveLength(1);
             expect((await db.query(`SELECT s.name FROM dispatches d JOIN dispatch_statuses s USING (dispatch_status_id) WHERE d.dispatch_id = $1`, [fx.dispatchId]))[0].name).toBe('delivered');
             expect((await db.query(`SELECT status FROM route_batches WHERE route_batch_id = $1`, [openBatchId]))[0].status).toBe('in_execution');
+        });
+
+        it('la solicitud va en versión 2 con el reclamo y solo los ids de las fotos y firmas del despacho reclamado, sin datos del receptor', async () => {
+            const fx = await makeCase();
+            const other = await makeCase();
+            await walkToInvestigation(fx);
+            const signature = await addEvidence(fx.dispatchId, 'signature', '2040-02-01T15:00:02.000Z');
+            const photo = await addEvidence(fx.dispatchId, 'photo', '2040-02-01T15:00:01.000Z');
+            await addEvidence(fx.dispatchId, 'otp', '2040-02-01T15:00:03.000Z');
+            await addEvidence(other.dispatchId, 'photo', '2040-02-01T15:00:04.000Z');
+
+            expect((await command(fx.caseId, 'verdict', verdictBody('request_RMA'))).status).toBe(200);
+
+            const [{ payload }] = await rmaMessages(fx.crmCaseId);
+            expect(payload.schemaVersion).toBe(2);
+            expect(payload.data.complaintId).toBe(fx.caseId);
+            expect(payload.data.evidenceRefs).toEqual([photo, signature]); // oldest first, no OTP, none of the other dispatch
+            const text = JSON.stringify(payload);
+            for (const secret of ['storage.example.com', 'Receptor Privado', 'CI-998877', 'Cliente Privado', 'Av. Privada', 'the photos were reviewed']) {
+                expect(text).not.toContain(secret);
+            }
+        });
+
+        it('un despacho sin fotos ni firmas igual publica la solicitud, con la lista de evidencias vacía', async () => {
+            const fx = await makeCase();
+            await walkToInvestigation(fx);
+            await addEvidence(fx.dispatchId, 'otp', '2040-02-01T15:00:03.000Z');
+
+            expect((await command(fx.caseId, 'verdict', verdictBody('request_RMA'))).status).toBe(200);
+
+            const messages = await rmaMessages(fx.crmCaseId);
+            expect(messages).toHaveLength(1);
+            expect(messages[0].payload.data.evidenceRefs).toEqual([]);
+        });
+
+        it('publica como máximo 20 referencias de evidencia', async () => {
+            const fx = await makeCase();
+            await walkToInvestigation(fx);
+            for (let i = 0; i < 22; i++) await addEvidence(fx.dispatchId, 'photo', `2040-02-01T15:${String(i).padStart(2, '0')}:00.000Z`);
+
+            expect((await command(fx.caseId, 'verdict', verdictBody('request_RMA'))).status).toBe(200);
+
+            const [{ payload }] = await rmaMessages(fx.crmCaseId);
+            expect(payload.data.evidenceRefs).toHaveLength(20);
+            expect(new Set(payload.data.evidenceRefs).size).toBe(20);
         });
 
         it('el supervisor puede asignar a otro responsable activo, pero no a un conductor ni a un usuario inexistente', async () => {

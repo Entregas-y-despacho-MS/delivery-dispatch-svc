@@ -26,12 +26,16 @@ const lockedRow = (overrides: Record<string, unknown> = {}) => ({
     ...overrides,
 });
 
-function setup(row: Record<string, unknown> | null, assigneeRole: string | null = 'supervisor') {
+const EVIDENCE = ['019a9a1c-2d4e-7a10-8b3f-5c6d7e8f9a01', '019a9a1c-2d4e-7a10-8b3f-5c6d7e8f9a02'];
+
+function setup(row: Record<string, unknown> | null, assigneeRole: string | null = 'supervisor', evidenceIds: string[] = EVIDENCE) {
     const updates: { sql: string; args: unknown[] }[] = [];
+    const evidenceReads: { sql: string; args: unknown[] }[] = [];
     const manager = {
         query: vi.fn(async (sql: string, args: unknown[] = []) => {
             if (sql.includes('FOR UPDATE OF c')) return row ? [row] : [];
             if (sql.includes('FROM users u')) return assigneeRole ? [{ role: assigneeRole }] : [];
+            if (sql.includes('FROM delivery_evidences')) { evidenceReads.push({ sql, args }); return evidenceIds.map((id) => ({ delivery_evidence_id: id })); }
             if (sql.trimStart().startsWith('UPDATE')) { updates.push({ sql, args }); return [[], 1]; }
             throw new Error(`unexpected SQL: ${sql}`);
         }),
@@ -42,7 +46,7 @@ function setup(row: Record<string, unknown> | null, assigneeRole: string | null 
     const detail = { complaintId: 12 };
     const cases = { findOne: vi.fn(async () => detail) };
     const service = new ComplaintCaseCommandsService(dataSource as never, outbox as never, cases as never);
-    return { service, manager, updates, outbox, enqueued, cases, detail };
+    return { service, manager, updates, evidenceReads, outbox, enqueued, cases, detail };
 }
 
 const assignDto = (overrides: Partial<AssignComplaintCaseDto> = {}) => Object.assign(new AssignComplaintCaseDto(), { expectedVersion: 1 }, overrides);
@@ -217,8 +221,10 @@ describe('ComplaintCaseCommandsService.issueVerdict', () => {
         expect(options).toEqual({ manager });
         expect(envelope.type).toBe('dispatch.rma.authorization_requested');
         expect(envelope.source).toBe('dispatch');
+        expect(envelope.schemaVersion).toBe(2);
         expect(envelope.data).toMatchObject({
-            authorizationRequestId: envelope.messageId, crmCaseId: 'CRM-CASE-1', caseVersion: 1, dispatchId: 482,
+            authorizationRequestId: envelope.messageId, complaintId: 12, crmCaseId: 'CRM-CASE-1', caseVersion: 1, dispatchId: 482,
+            evidenceRefs: EVIDENCE,
             trackingCode: 'DSP-2026-00482', salesOrderId: 'SO-2026-004711', reasonCode: 'DAMAGED_ITEM',
             decisionReason: 'Factory damage.', affectedItems: [{ itemCode: 'SKU-1042', quantity: 1 }],
         });
@@ -233,9 +239,37 @@ describe('ComplaintCaseCommandsService.issueVerdict', () => {
         const { envelope } = enqueued[0];
         expect(validator.validate(envelope.type, envelope)).toEqual({ valid: true });
         expect(Object.keys(envelope.data).sort()).toEqual([
-            'affectedItems', 'authorizationRequestId', 'caseVersion', 'crmCaseId', 'decisionReason', 'dispatchId',
-            'reasonCode', 'requestedAt', 'salesOrderId', 'trackingCode',
+            'affectedItems', 'authorizationRequestId', 'caseVersion', 'complaintId', 'crmCaseId', 'decisionReason', 'dispatchId',
+            'evidenceRefs', 'reasonCode', 'requestedAt', 'salesOrderId', 'trackingCode',
         ]);
+        expect(JSON.stringify(envelope)).not.toContain('The photos show'); // the findings never leave
+    });
+
+    it('references only the photo and signature records of the claimed dispatch, at most 20, and never an OTP', async () => {
+        const { service, evidenceReads } = setup(investigating());
+
+        await service.issueVerdict(12, verdictDto({ verdict: 'request_RMA' }), ACTOR);
+
+        expect(evidenceReads).toHaveLength(1);
+        expect(evidenceReads[0].args).toEqual([482, ['photo', 'signature'], 20]);
+        expect(evidenceReads[0].sql).not.toMatch(/file_url|otp_code|receiver_/);
+    });
+
+    it('sends an empty list when the dispatch has no photo or signature, and the message is still valid', async () => {
+        const { service, enqueued } = setup(investigating(), 'supervisor', []);
+
+        await service.issueVerdict(12, verdictDto({ verdict: 'request_RMA' }), ACTOR);
+
+        expect(enqueued[0].envelope.data).toMatchObject({ evidenceRefs: [] });
+        expect(validator.validate(enqueued[0].envelope.type, enqueued[0].envelope)).toEqual({ valid: true });
+    });
+
+    it.each(['no_return_required', 'not_confirmed'] as const)('%s does not read the evidence', async (verdict) => {
+        const { service, evidenceReads } = setup(investigating());
+
+        await service.issueVerdict(12, verdictDto({ verdict }), ACTOR);
+
+        expect(evidenceReads).toHaveLength(0);
     });
 
     it('fails the whole verdict when the request cannot be queued, so nothing is committed', async () => {
@@ -302,6 +336,19 @@ describe('ComplaintCaseCommandsService.issueVerdict', () => {
 
         await expect(service.issueVerdict(12, verdictDto({ verdict: 'request_RMA' }), ACTOR)).rejects.toThrow(ComplaintDispatchNotDeliveredException);
         expect(updates).toHaveLength(0);
+        expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
+
+    it('a repeated verdict does not read evidence nor build a second request', async () => {
+        const decided = lockedRow({
+            investigation_status: 'decided', assigned_user_id: 3, verdict: 'request_RMA',
+            decision_reason: 'Factory damage.', findings: 'The photos show an intact package.',
+        });
+        const { service, evidenceReads, outbox } = setup(decided);
+
+        await service.issueVerdict(12, verdictDto({ verdict: 'request_RMA', decisionReason: 'Factory damage.' }), ACTOR);
+
+        expect(evidenceReads).toHaveLength(0);
         expect(outbox.enqueue).not.toHaveBeenCalled();
     });
 });
