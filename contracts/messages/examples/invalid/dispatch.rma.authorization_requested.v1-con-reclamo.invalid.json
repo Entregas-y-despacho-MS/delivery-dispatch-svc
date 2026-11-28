@@ -1,0 +1,32 @@
+{
+  "description": "La versión 1 es la anterior a la correlación con el reclamo y no admite `complaintId` ni `evidenceRefs`.",
+  "expectedErrorPath": "/data/complaintId",
+  "message": {
+    "messageId": "019a9a3e-6b21-7c48-9d15-3e8a4f1b7c52",
+    "type": "dispatch.rma.authorization_requested",
+    "schemaVersion": 1,
+    "source": "dispatch",
+    "occurredAt": "2026-11-22T15:20:10Z",
+    "data": {
+      "authorizationRequestId": "019a9a3e-6b21-7c48-9d15-3e8a4f1b7c52",
+      "complaintId": 57,
+      "crmCaseId": "CRM-CASE-2026-000871",
+      "caseVersion": 1,
+      "dispatchId": 482,
+      "trackingCode": "DSP-2026-00482",
+      "salesOrderId": "SO-2026-004711",
+      "reasonCode": "DAMAGED_ITEM",
+      "decisionReason": "Daño de fábrica confirmado con la evidencia de entrega; el producto requiere devolución.",
+      "affectedItems": [
+        {
+          "itemCode": "SKU-1042",
+          "quantity": 1
+        }
+      ],
+      "evidenceRefs": [
+        "019a9a1c-2d4e-7a10-8b3f-5c6d7e8f9a01"
+      ],
+      "requestedAt": "2026-11-22T15:20:10Z"
+    }
+  }
+}

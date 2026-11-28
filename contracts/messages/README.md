@@ -85,7 +85,7 @@ Este es el catálogo de tópicos. Cada fila corresponde a `schemas/<tópico>.sch
 | `dispatch.transfer.incident_reported` | Marketplace / Compras | `reasonCode` del catálogo `incident_reasons` y `nextStep` decidido por Despacho. |
 | `dispatch.delivery_complaint.received` | CRM (simulador) | Acuse de un reclamo persistido; `correlationMessageId` es el `messageId` del reclamo. |
 | `dispatch.delivery_complaint.rejected` | CRM (simulador) | Acuse de rechazo con `rejectionCode` estable (enum cerrado). `field` solo con `schema_invalid`; `caseVersion` solo junto a `crmCaseId`. |
-| `dispatch.rma.authorization_requested` | Inventarios | Dictamen `request_RMA` de un reclamo (ES-45). `authorizationRequestId` es el `messageId`. Pide autorizar la devolución: no crea recojo, que nace después con `inventory.return.requested`. `complaintId` y `evidenceRefs` son opcionales por ahora. Sin datos personales. |
+| `dispatch.rma.authorization_requested` | Inventarios | Dictamen `request_RMA` de un reclamo (ES-45). `authorizationRequestId` es el `messageId`. Pide autorizar la devolución: no crea recojo, que nace después con `inventory.return.requested`. Versión 2 con `complaintId` y `evidenceRefs` obligatorios; la versión 1 no los admite. Sin datos personales. |
 | `dispatch.return_authorization.cancel_requested` | Inventarios | Pide cancelar un RMA aprobado. La parada no se cancela hasta `inventory.return.cancelled`. |
 | `dispatch.return_pickup.status_changed` | Inventarios | `planned`, `picked_up`, `pickup_failed`, `arrived` o `cancelled`; los dos últimos de fallo y cancelación exigen `reasonCode`. |
 | `dispatch.return_pickup.exception_reported` | Inventarios | Bultos o cantidades distintos de los del RMA, con evidencia por referencia interna y el siguiente paso requerido. |
@@ -120,7 +120,7 @@ No hay interoperabilidad real confirmada con el Inventarios de otro equipo.
 
 | Tópico | Produce → consume | Versión | Si no se puede entregar o procesar | En el servicio |
 |---|---|---|---|---|
-| `dispatch.rma.authorization_requested` | Despachos → Inventarios | 1 | outbox | se emite, sin `complaintId` ni `evidenceRefs` |
+| `dispatch.rma.authorization_requested` | Despachos → Inventarios | 1 y 2 | outbox | se emite en versión 2, con `complaintId` y `evidenceRefs` (ST-308.2); la 1 solo queda para mensajes ya encolados |
 | `inventory.return.requested` | Inventarios → Despachos | 1 y 2 | `inventory.return.requested.dead-letter` | se consume sin usar `authorizationRequestId` |
 | `inventory.return.authorization_rejected` | Inventarios → Despachos | 1 | `inventory.return.authorization_rejected.dead-letter` | sin consumidor |
 | `dispatch.return_authorization.cancel_requested` | Despachos → Inventarios | 1 | outbox | sin emisor |
@@ -182,8 +182,10 @@ Cada `recordVersion` es creciente dentro de su secuencia; se ignora uno menor o 
 
 - La solicitud se llama `dispatch.rma.authorization_requested`, no `dispatch.return_authorization.requested`: el nombre
   ya estaba en uso cuando se definió el resto del contrato.
-- `complaintId` y `evidenceRefs` de la solicitud son opcionales para que la emisión actual siga siendo válida. Deben
-  pasar a obligatorios (con una versión nueva) cuando se envíen.
+- La solicitud pasó a la versión 2 (ST-308.2): `complaintId` y `evidenceRefs` son obligatorios y la versión 1 no los
+  admite, como la aprobación v1/v2. `evidenceRefs` son los ids de la evidencia de entrega del despacho (foto y firma,
+  hasta 20; vacío si no hay), nunca URL, OTP, nombre ni documento del receptor. Los hallazgos de la investigación no
+  salen en el mensaje: solo la causal del dictamen.
 
 ## Publicación y entrega
 
