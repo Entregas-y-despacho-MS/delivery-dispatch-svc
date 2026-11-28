@@ -23,6 +23,8 @@ npm run start:dev
 Swagger UI: `http://localhost:3000/api/docs`
 Health check: `http://localhost:3000/api/health`
 
+Liveness: `/api/health/live` · Readiness: `/api/health/ready` · Medición de disponibilidad: [docs/uptime](docs/uptime/README.md).
+
 ### Usuarios de desarrollo (seed)
 
 `npm run seed` es idempotente (se puede correr varias veces) y crea:

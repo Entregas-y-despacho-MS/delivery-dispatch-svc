@@ -10,6 +10,8 @@ import { AppModule } from '../src/app.module.js';
 // Endpoints that are reachable without an access token (everything else must show the Bearer lock).
 const PUBLIC = new Set([
     'get /api/health',
+    'get /api/health/live',
+    'get /api/health/ready',
     'post /api/auth/login',
     'post /api/auth/refresh',
     'post /api/auth/forgot-password',
