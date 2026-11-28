@@ -85,6 +85,11 @@
       "type": "string",
       "enum": ["hand_delivery_standard", "contactless_delivery", "high_value_control"]
     },
+    "evidenceRef": {
+      "description": "Referencia interna y opaca a una evidencia. No admite barras ni espacios: no puede ser una URL, una ruta ni contenido.",
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_:-]{0,127}$"
+    },
     "handlingCondition": {
       "description": "Condición de manipulación del bulto o pedido (por ejemplo FRAGILE). Es un patrón MAYÚSCULAS_CON_GUION_BAJO y no un enum cerrado: una condición nueva de Almacén no debe enviar el pedido al dead-letter.",
       "type": "string",

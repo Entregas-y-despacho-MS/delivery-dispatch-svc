@@ -37,7 +37,7 @@ Un mensaje que no valida no crea ni modifica registros: se envía al tópico de 
 
 Se referencian con `$ref` a `envelope.schema.json#/$defs/<nombre>`:
 
-`messageId`, `topic`, `schemaVersion`, `source`, `dateTimeUtc`, `recordVersion`, `entityId`, `trackingCode`, `geoPoint`, `package`, `evidencePolicy`, `handlingCondition`.
+`messageId`, `topic`, `schemaVersion`, `source`, `dateTimeUtc`, `recordVersion`, `entityId`, `trackingCode`, `geoPoint`, `package`, `evidencePolicy`, `evidenceRef`, `handlingCondition`.
 
 `trackingCode` vive en el sobre para que ningún tópico dependa del esquema de otro.
 
@@ -65,6 +65,8 @@ Este es el catálogo de tópicos. Cada fila corresponde a `schemas/<tópico>.sch
 | `inventory.shipment.updated` | `inventory` | `isReady: false` indica que el pedido deja de estar listo. |
 | `inventory.shipment.cancelled` | `inventory` | Retiro cancelado por Almacén. |
 | `inventory.return.requested` | `inventory` | RMA con contacto y dirección de recojo. Sprint 3. |
+| `inventory.return.authorization_rejected` | `inventory` | Rechazo de una solicitud de autorización, con `reasonCode`. Nunca crea recojo. |
+| `inventory.return.cancelled` | `inventory` | Confirma la cancelación de un RMA aprobado; solo entonces se cancela la parada. |
 | `inventory.receipt.confirmed` | `inventory` | `referenceType` (`rma` o `purchase_order`) y cantidades aceptadas, faltantes y dañadas. |
 | `procurement.pickup.requested` | `procurement` | Crea un `supplier_pickup`; dirección, almacén y horario opcionales: si falta uno imprescindible, queda en `address_review`. Estimaciones en kg y m³; `transportConditions` admite condiciones especiales como fragilidad o temperatura. |
 | `procurement.pickup.updated` | `procurement` | Cada bloque enviado reemplaza completo al anterior; exige al menos un cambio. Solo se aplica a despachos `pending`, `address_review` o `scheduled`; `transportConditions` reemplaza la lista anterior al enviarse. |
@@ -83,7 +85,10 @@ Este es el catálogo de tópicos. Cada fila corresponde a `schemas/<tópico>.sch
 | `dispatch.transfer.incident_reported` | Marketplace / Compras | `reasonCode` del catálogo `incident_reasons` y `nextStep` decidido por Despacho. |
 | `dispatch.delivery_complaint.received` | CRM (simulador) | Acuse de un reclamo persistido; `correlationMessageId` es el `messageId` del reclamo. |
 | `dispatch.delivery_complaint.rejected` | CRM (simulador) | Acuse de rechazo con `rejectionCode` estable (enum cerrado). `field` solo con `schema_invalid`; `caseVersion` solo junto a `crmCaseId`. |
-| `dispatch.rma.authorization_requested` | Inventarios | Dictamen `request_RMA` de un reclamo (ES-45). `authorizationRequestId` es el `messageId`. Pide autorizar la devolución: no crea recojo, que nace después con `inventory.return.requested`. Sin datos personales. |
+| `dispatch.rma.authorization_requested` | Inventarios | Dictamen `request_RMA` de un reclamo (ES-45). `authorizationRequestId` es el `messageId`. Pide autorizar la devolución: no crea recojo, que nace después con `inventory.return.requested`. `complaintId` y `evidenceRefs` son opcionales por ahora. Sin datos personales. |
+| `dispatch.return_authorization.cancel_requested` | Inventarios | Pide cancelar un RMA aprobado. La parada no se cancela hasta `inventory.return.cancelled`. |
+| `dispatch.return_pickup.status_changed` | Inventarios | `planned`, `picked_up`, `pickup_failed`, `arrived` o `cancelled`; los dos últimos de fallo y cancelación exigen `reasonCode`. |
+| `dispatch.return_pickup.exception_reported` | Inventarios | Bultos o cantidades distintos de los del RMA, con evidencia por referencia interna y el siguiente paso requerido. |
 
 ### Reclamos de CRM (`crm.delivery_complaint.*` / `dispatch.delivery_complaint.*`)
 

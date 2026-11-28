@@ -354,4 +354,73 @@ describe('contratos de mensajes: reglas de negocio', () => {
     });
     expect(validate('dispatch.sync.requested', fourth)).toBe(false);
   });
+
+  // ST-308.1: contract between Dispatch and Inventory for returns.
+  describe('devolución con autorización de Inventarios (ST-308.1)', () => {
+    const correlation = ['authorizationRequestId', 'complaintId', 'crmCaseId', 'dispatchId'];
+
+    it('la solicitud sigue válida sin los campos nuevos y admite referencias, no URL', () => {
+      const topic = 'dispatch.rma.authorization_requested';
+      expect(validate(topic, example(topic))).toBe(true);
+      expect(validate(topic, mutated(topic, (m) => { m.data.complaintId = 57; m.data.evidenceRefs = ['evidence:7f3a2c91']; }))).toBe(true);
+      for (const bad of ['https://host/a.jpg', '/uploads/a.jpg', 'foto uno', 'data:image/png;base64,AAAA']) {
+        expect(validate(topic, mutated(topic, (m) => { m.data.evidenceRefs = [bad]; }))).toBe(false);
+      }
+    });
+
+    it('la recepción de un RMA se correlaciona por referenceType rma y referenceId', () => {
+      const topic = 'inventory.receipt.confirmed';
+      for (const result of ['complete', 'with_differences', 'rejected']) {
+        expect(validate(topic, mutated(topic, (m) => {
+          m.data.referenceType = 'rma';
+          m.data.referenceId = 'RMA-2026-000341';
+          m.data.result = result;
+        }))).toBe(true);
+      }
+    });
+
+    describe.each(['dispatch.return_pickup.status_changed', 'dispatch.return_pickup.exception_reported'])('%s', (topic) => {
+      it('lleva la correlación del reclamo completa o ninguna', () => {
+        expect(validate(topic, mutated(topic, (m) => { for (const key of correlation) delete m.data[key]; }))).toBe(true);
+        for (const key of correlation) {
+          expect(validate(topic, mutated(topic, (m) => { delete m.data[key]; }))).toBe(false);
+        }
+      });
+
+      it('exige RMA, recojo y versión, y no admite datos personales', () => {
+        for (const key of ['rmaId', 'pickupDispatchId', 'recordVersion']) {
+          expect(validate(topic, mutated(topic, (m) => { delete m.data[key]; }))).toBe(false);
+        }
+        expect(validate(topic, mutated(topic, (m) => { m.data.contactPhone = '+59170000000'; }))).toBe(false);
+      });
+    });
+
+    it.each([['planned', false], ['picked_up', false], ['arrived', false], ['pickup_failed', true], ['cancelled', true]])(
+      'el estado %s exige causal: %s',
+      (status, needsReason) => {
+        const topic = 'dispatch.return_pickup.status_changed';
+        const without = mutated(topic, (m) => { m.data.status = status; delete m.data.reasonCode; });
+        expect(validate(topic, without)).toBe(!needsReason);
+        expect(validate(topic, mutated(topic, (m) => { m.data.status = status; }))).toBe(true);
+      },
+    );
+
+    it('una discrepancia necesita ítems con cantidades esperadas y observadas', () => {
+      const topic = 'dispatch.return_pickup.exception_reported';
+      expect(validate(topic, mutated(topic, (m) => { m.data.items = []; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { delete m.data.items[0].observedQuantity; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { m.data.items[0].observedQuantity = -1; }))).toBe(false);
+      expect(validate(topic, mutated(topic, (m) => { m.data.nextStep = 'continue'; }))).toBe(false);
+    });
+
+    it('pedir una cancelación y confirmarla son mensajes distintos y de distinto emisor', () => {
+      const request = 'dispatch.return_authorization.cancel_requested';
+      for (const key of [...correlation, 'cancellationRequestId', 'rmaId', 'recordVersion', 'reasonCode']) {
+        expect(validate(request, mutated(request, (m) => { delete m.data[key]; }))).toBe(false);
+      }
+      const confirm = 'inventory.return.cancelled';
+      expect(validate(confirm, mutated(confirm, (m) => { m.source = 'dispatch'; }))).toBe(false);
+      expect(validate(confirm, mutated(confirm, (m) => { delete m.data.cancellationRequestId; delete m.data.authorizationRequestId; }))).toBe(true);
+    });
+  });
 });

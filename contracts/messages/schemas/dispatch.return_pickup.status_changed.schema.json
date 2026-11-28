@@ -1,0 +1,133 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.delivery-dispatch.local/messages/schemas/dispatch.return_pickup.status_changed.schema.json",
+  "title": "dispatch.return_pickup.status_changed",
+  "description": "Cambio relevante de un recojo de devolución. Los cuatro campos del reclamo van juntos, o ninguno si el RMA no nació de un reclamo. Sin datos personales ni tracking_token.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "dispatch.return_pickup.status_changed"
+    },
+    "source": {
+      "const": "dispatch"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "rmaId",
+        "pickupDispatchId",
+        "recordVersion",
+        "status",
+        "changedAt"
+      ],
+      "properties": {
+        "authorizationRequestId": {
+          "description": "Solicitud de autorización a la que pertenece el RMA.",
+          "$ref": "../envelope.schema.json#/$defs/messageId"
+        },
+        "complaintId": {
+          "description": "Reclamo en Despachos.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "crmCaseId": {
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "dispatchId": {
+          "description": "Despacho entregado sobre el que se reclamó (no es el recojo).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "rmaId": {
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "pickupDispatchId": {
+          "description": "Orden de recojo (`warehouse_return_pickup`) en Despachos.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "recordVersion": {
+          "description": "Versión creciente por recojo, compartida con `dispatch.return_pickup.exception_reported`.",
+          "$ref": "../envelope.schema.json#/$defs/recordVersion"
+        },
+        "status": {
+          "description": "`arrived`: el recojo llegó al almacén (no confirma la recepción, eso es `inventory.receipt.confirmed`).",
+          "type": "string",
+          "enum": [
+            "planned",
+            "picked_up",
+            "pickup_failed",
+            "arrived",
+            "cancelled"
+          ]
+        },
+        "changedAt": {
+          "description": "Instante del cambio (el del dispositivo si lo informó el repartidor).",
+          "$ref": "../envelope.schema.json#/$defs/dateTimeUtc"
+        },
+        "reasonCode": {
+          "description": "Obligatorio en `pickup_failed` y `cancelled`.",
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,39}$"
+        }
+      },
+      "dependentRequired": {
+        "authorizationRequestId": [
+          "complaintId",
+          "crmCaseId",
+          "dispatchId"
+        ],
+        "complaintId": [
+          "authorizationRequestId",
+          "crmCaseId",
+          "dispatchId"
+        ],
+        "crmCaseId": [
+          "authorizationRequestId",
+          "complaintId",
+          "dispatchId"
+        ],
+        "dispatchId": [
+          "authorizationRequestId",
+          "complaintId",
+          "crmCaseId"
+        ]
+      },
+      "if": {
+        "properties": {
+          "status": {
+            "enum": [
+              "pickup_failed",
+              "cancelled"
+            ]
+          }
+        },
+        "required": [
+          "status"
+        ]
+      },
+      "then": {
+        "properties": {
+          "reasonCode": true
+        },
+        "required": [
+          "reasonCode"
+        ]
+      },
+      "additionalProperties": false
+    }
+  }
+}

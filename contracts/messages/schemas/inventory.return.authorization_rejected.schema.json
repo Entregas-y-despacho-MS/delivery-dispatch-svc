@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.delivery-dispatch.local/messages/schemas/inventory.return.authorization_rejected.schema.json",
+  "title": "inventory.return.authorization_rejected",
+  "description": "Inventarios rechaza la autorización pedida con `dispatch.rma.authorization_requested`. Un rechazo nunca crea un recojo.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "inventory.return.authorization_rejected"
+    },
+    "source": {
+      "const": "inventory"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "authorizationRequestId",
+        "decision",
+        "decidedAt",
+        "reasonCode",
+        "recordVersion"
+      ],
+      "properties": {
+        "authorizationRequestId": {
+          "description": "El `authorizationRequestId` de la solicitud respondida.",
+          "$ref": "../envelope.schema.json#/$defs/messageId"
+        },
+        "decision": {
+          "const": "rejected"
+        },
+        "decidedAt": {
+          "$ref": "../envelope.schema.json#/$defs/dateTimeUtc"
+        },
+        "reasonCode": {
+          "description": "Causal del rechazo, del catálogo de Inventarios.",
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,39}$"
+        },
+        "recordVersion": {
+          "description": "Versión de la decisión sobre esta solicitud.",
+          "$ref": "../envelope.schema.json#/$defs/recordVersion"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

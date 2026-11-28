@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "https://contracts.delivery-dispatch.local/messages/schemas/dispatch.rma.authorization_requested.schema.json",
   "title": "dispatch.rma.authorization_requested",
-  "description": "Despachos pide a Inventarios autorizar una devolución (RMA) tras el dictamen `request_RMA` de un reclamo sobre una entrega finalizada. No crea recojo ni parada: solo Inventarios aprueba o rechaza, y el recojo nace después con `inventory.return.requested`. `authorizationRequestId` es el `messageId` de este mensaje y la referencia con la que Inventarios responde. Sin datos personales, tracking_token ni evidencia.",
+  "description": "Despachos pide a Inventarios autorizar una devolución (RMA) tras el dictamen `request_RMA` de un reclamo sobre una entrega finalizada. No crea recojo ni parada: solo Inventarios aprueba o rechaza, y el recojo nace después con `inventory.return.requested`. `authorizationRequestId` es el `messageId` de este mensaje y la referencia con la que Inventarios responde. Sin datos personales, tracking_token ni contenido o URL de evidencia.",
   "type": "object",
   "allOf": [{ "$ref": "../envelope.schema.json" }],
   "properties": {
@@ -57,6 +57,18 @@
         "requestedAt": {
           "description": "Momento en que se emitió el dictamen `request_RMA`.",
           "$ref": "../envelope.schema.json#/$defs/dateTimeUtc"
+        },
+        "complaintId": {
+          "description": "Reclamo en Despachos. Opcional mientras la emisión no lo envíe.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "evidenceRefs": {
+          "description": "Referencias internas de evidencia (identificadores opacos, nunca URL ni contenido). Opcional mientras la emisión no las envíe.",
+          "type": "array",
+          "maxItems": 20,
+          "uniqueItems": true,
+          "items": { "$ref": "../envelope.schema.json#/$defs/evidenceRef" }
         }
       },
       "additionalProperties": false

@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.delivery-dispatch.local/messages/schemas/dispatch.return_authorization.cancel_requested.schema.json",
+  "title": "dispatch.return_authorization.cancel_requested",
+  "description": "Despachos pide cancelar una devolución aprobada. No la cancela: la parada sigue pendiente de cancelación hasta `inventory.return.cancelled`. Sin datos personales.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "dispatch.return_authorization.cancel_requested"
+    },
+    "source": {
+      "const": "dispatch"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "cancellationRequestId",
+        "authorizationRequestId",
+        "complaintId",
+        "crmCaseId",
+        "dispatchId",
+        "rmaId",
+        "recordVersion",
+        "reasonCode",
+        "requestedAt"
+      ],
+      "properties": {
+        "authorizationRequestId": {
+          "description": "Solicitud de autorización a la que pertenece el RMA.",
+          "$ref": "../envelope.schema.json#/$defs/messageId"
+        },
+        "complaintId": {
+          "description": "Reclamo en Despachos.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "crmCaseId": {
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "dispatchId": {
+          "description": "Despacho entregado sobre el que se reclamó (no es el recojo).",
+          "type": "integer",
+          "minimum": 1
+        },
+        "cancellationRequestId": {
+          "description": "Referencia de esta solicitud; igual al `messageId`.",
+          "$ref": "../envelope.schema.json#/$defs/messageId"
+        },
+        "rmaId": {
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "pickupDispatchId": {
+          "description": "Recojo a cancelar, si ya existe.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "recordVersion": {
+          "description": "Versión de la solicitud de cancelación de este RMA; la asigna Despachos.",
+          "$ref": "../envelope.schema.json#/$defs/recordVersion"
+        },
+        "reasonCode": {
+          "description": "Causal por la que se pide cancelar.",
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,39}$"
+        },
+        "requestedAt": {
+          "$ref": "../envelope.schema.json#/$defs/dateTimeUtc"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}

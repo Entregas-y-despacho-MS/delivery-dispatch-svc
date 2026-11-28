@@ -1,0 +1,18 @@
+{
+  "description": "Sin versión no se puede descartar una cancelación atrasada.",
+  "expectedErrorPath": "/data",
+  "message": {
+    "messageId": "019aa230-0002-7a10-8b21-5c1d9e2f4a02",
+    "type": "inventory.return.cancelled",
+    "schemaVersion": 1,
+    "source": "inventory",
+    "occurredAt": "2026-11-24T16:40:03Z",
+    "data": {
+      "rmaId": "RMA-2026-000341",
+      "cancelledAt": "2026-11-24T16:40:00Z",
+      "reasonCode": "CUSTOMER_WITHDREW",
+      "authorizationRequestId": "019a9a3e-6b21-7c48-9d15-3e8a4f1b7c52",
+      "cancellationRequestId": "019aa211-2b40-7d33-a901-77c4e8b10a55"
+    }
+  }
+}

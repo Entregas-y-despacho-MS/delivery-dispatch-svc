@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.delivery-dispatch.local/messages/schemas/inventory.return.cancelled.schema.json",
+  "title": "inventory.return.cancelled",
+  "description": "Inventarios confirma la cancelación de un RMA aprobado. Solo con este mensaje Despachos cancela la parada de recojo.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "inventory.return.cancelled"
+    },
+    "source": {
+      "const": "inventory"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "rmaId",
+        "recordVersion",
+        "cancelledAt",
+        "reasonCode"
+      ],
+      "properties": {
+        "rmaId": {
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "recordVersion": {
+          "description": "Versión del RMA, de la misma secuencia que `inventory.return.requested`.",
+          "$ref": "../envelope.schema.json#/$defs/recordVersion"
+        },
+        "cancelledAt": {
+          "$ref": "../envelope.schema.json#/$defs/dateTimeUtc"
+        },
+        "reasonCode": {
+          "description": "Causal de la cancelación.",
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,39}$"
+        },
+        "authorizationRequestId": {
+          "description": "Solicitud que originó el RMA, si es correlacionado.",
+          "$ref": "../envelope.schema.json#/$defs/messageId"
+        },
+        "cancellationRequestId": {
+          "description": "Presente cuando responde a `dispatch.return_authorization.cancel_requested`; ausente si Inventarios cancela por su cuenta.",
+          "$ref": "../envelope.schema.json#/$defs/messageId"
+        }
+      },
+      "additionalProperties": false
+    }
+  }
+}
