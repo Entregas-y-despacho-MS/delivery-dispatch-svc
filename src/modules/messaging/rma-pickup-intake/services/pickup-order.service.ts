@@ -24,6 +24,30 @@ interface CreatedDispatch {
     status: 'pickup_scheduled' | 'address_review';
 }
 
+/** The pickup of an RMA that is still the coordinator's to plan: not in a route batch and before any trip. */
+const EDITABLE_RMA_STATUSES = new Set(['pickup_scheduled', 'address_review']);
+
+interface RmaPickupRow {
+    dispatch_id: number;
+    route_batch_id: number | null;
+    status: string;
+    version: number;
+}
+
+/**
+ * What `applyFromRma` did with the single pickup of the RMA (ST-308.3):
+ * - `created`: first approval, the stop was created;
+ * - `updated`: a newer version changed the same stop (`previousStatus` is the one it had);
+ * - `attention_required`: the stop is already in a route batch or past `address_review`/`pickup_scheduled`, so it was not touched;
+ *   a `change_requires_attention` event and an audit log tell the coordinator;
+ * - `ignored_cancelled`: the stop was cancelled, and a later version does not reopen it.
+ */
+export type RmaPickupOutcome =
+    | { kind: 'created'; dispatchId: number; status: string }
+    | { kind: 'updated'; dispatchId: number; status: string; previousStatus: string; version: number }
+    | { kind: 'attention_required'; dispatchId: number; status: string }
+    | { kind: 'ignored_cancelled'; dispatchId: number; status: string };
+
 /**
  * Creates pickup orders (`dispatch_type = warehouse_return_pickup`). `createFromRma` is used by the
  * `inventory.return.requested` consumer (ST-238.2); `createManual` by the coordinator's form (ST-81.2). Both write
@@ -38,12 +62,7 @@ export class PickupOrderService {
      */
     async createFromRma(data: RmaPickupRequestedData, options: TransactionOptions): Promise<CreatedDispatch> {
         const manager = this.manager(options);
-        if (data.rmaId.startsWith(MANUAL_SOURCE_REF_PREFIX)) {
-            throw new RejectedMessageException(
-                [{ path: '/data/rmaId', keyword: 'reservedPrefix', message: `rmaId must not start with ${MANUAL_SOURCE_REF_PREFIX}.` }],
-                'reserved_rma_prefix',
-            );
-        }
+        this.assertRmaIdAllowed(data.rmaId);
         const warehouseId = await this.warehouseIdByCode(data.warehouseId, options);
         if (warehouseId === null) {
             throw new RejectedMessageException(
@@ -108,6 +127,158 @@ export class PickupOrderService {
         );
 
         return { dispatchId, status };
+    }
+
+    /**
+     * Applies an approved RMA to its single pickup (ST-308.3): creates it the first time and, for a newer `recordVersion`,
+     * updates that same stop instead of creating another one (the unique index of `source_order_ref` guarantees one per RMA).
+     * An update changes only what Inventory owns: address, contact, warehouse, reason, packages and the planned date; the
+     * evidence, the attempts and the receipt of the stop are never touched. The zone and the status are recomputed
+     * (`pickup_scheduled` ↔ `address_review`) from the new address.
+     * A stop that is already in a route batch, in progress or finished is not modified: the coordinator is alerted instead.
+     * Throws `RejectedMessageException` before writing anything (reserved prefix, unknown warehouse).
+     */
+    async applyFromRma(data: RmaPickupRequestedData, options: TransactionOptions): Promise<RmaPickupOutcome> {
+        // Before the lookup: a `MANUAL-…` id is the `source_order_ref` of a pickup registered by hand and must never match it.
+        this.assertRmaIdAllowed(data.rmaId);
+        const existing = await this.findByRma(data.rmaId, options);
+        if (!existing) {
+            const created = await this.createFromRma(data, options);
+            return { kind: 'created', ...created };
+        }
+        if (existing.status === 'cancelled') {
+            return { kind: 'ignored_cancelled', dispatchId: existing.dispatch_id, status: existing.status };
+        }
+        if (existing.route_batch_id !== null || !EDITABLE_RMA_STATUSES.has(existing.status)) {
+            await this.alertCoordinator(existing, data, options);
+            return { kind: 'attention_required', dispatchId: existing.dispatch_id, status: existing.status };
+        }
+        return await this.updateFromRma(existing, data, options);
+    }
+
+    private assertRmaIdAllowed(rmaId: string): void {
+        if (rmaId.startsWith(MANUAL_SOURCE_REF_PREFIX)) {
+            throw new RejectedMessageException(
+                [{ path: '/data/rmaId', keyword: 'reservedPrefix', message: `rmaId must not start with ${MANUAL_SOURCE_REF_PREFIX}.` }],
+                'reserved_rma_prefix',
+            );
+        }
+    }
+
+    private async updateFromRma(existing: RmaPickupRow, data: RmaPickupRequestedData, options: TransactionOptions): Promise<RmaPickupOutcome> {
+        const manager = this.manager(options);
+        const warehouseId = await this.warehouseIdByCode(data.warehouseId, options);
+        if (warehouseId === null) {
+            throw new RejectedMessageException(
+                [{ path: '/data/warehouseId', keyword: 'unknownWarehouse', message: `Unknown warehouse ${data.warehouseId}.` }],
+                'unknown_warehouse',
+            );
+        }
+        const zoneId = data.pickupAddress.location ? await this.zoneIdFor(data.pickupAddress.location, options) : null;
+        const status = zoneId !== null ? 'pickup_scheduled' : 'address_review';
+        await manager.query(
+            `UPDATE dispatches SET
+                dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = $1),
+                delivery_address = $2, delivery_reference = $3, delivery_latitude = $4, delivery_longitude = $5,
+                delivery_zone_id = $6, contact_name = $7, contact_phone = $8, contact_email = $9, return_reason = $10,
+                destination_warehouse_id = $11, estimated_boxes = COALESCE($12, estimated_boxes),
+                preferred_pickup_date = $13, updated_at = NOW()
+              WHERE dispatch_id = $14`,
+            [
+                status,
+                data.pickupAddress.line,
+                data.pickupAddress.reference ?? null,
+                data.pickupAddress.location?.latitude ?? null,
+                data.pickupAddress.location?.longitude ?? null,
+                zoneId,
+                data.contact.name,
+                data.contact.phone,
+                data.contact.email ?? null,
+                data.returnReason,
+                warehouseId,
+                data.packages?.length ?? null,
+                data.preferredPickupDate ?? null,
+                existing.dispatch_id,
+            ],
+        );
+        if (data.packages !== undefined) await this.syncPackages(existing.dispatch_id, data.packages, options);
+        await manager.query(
+            `INSERT INTO dispatch_events (dispatch_id, event_type, actor_type, metadata)
+             VALUES ($1, 'updated_from_rma', 'system', $2::jsonb)`,
+            [
+                existing.dispatch_id,
+                JSON.stringify({
+                    source: 'inventory',
+                    rmaId: data.rmaId,
+                    recordVersion: data.recordVersion,
+                    approvedAt: data.approvedAt,
+                    previousStatus: existing.status,
+                    status,
+                }),
+            ],
+        );
+        return { kind: 'updated', dispatchId: existing.dispatch_id, status, previousStatus: existing.status, version: existing.version };
+    }
+
+    /**
+     * The message carries the packages in force: the ones it names are inserted or updated, and a stop's package the
+     * message no longer lists is removed unless a receipt item already points at it (the receipt is never altered).
+     */
+    private async syncPackages(dispatchId: number, packages: NonNullable<RmaPickupRequestedData['packages']>, options: TransactionOptions): Promise<void> {
+        const manager = this.manager(options);
+        for (const pkg of packages) {
+            await manager.query(
+                `INSERT INTO dispatch_packages (dispatch_id, external_package_id, length_cm, width_cm, height_cm, gross_weight_kg)
+                 VALUES ($1, $2, $3, $4, $5, $6)
+                 ON CONFLICT (dispatch_id, external_package_id) DO UPDATE
+                    SET length_cm = EXCLUDED.length_cm, width_cm = EXCLUDED.width_cm, height_cm = EXCLUDED.height_cm,
+                        gross_weight_kg = EXCLUDED.gross_weight_kg, updated_at = NOW()`,
+                [dispatchId, pkg.packageId, pkg.lengthCm, pkg.widthCm, pkg.heightCm, pkg.grossWeightKg],
+            );
+        }
+        await manager.query(
+            `DELETE FROM dispatch_packages p
+              WHERE p.dispatch_id = $1 AND NOT (p.external_package_id = ANY($2::text[]))
+                AND NOT EXISTS (SELECT 1 FROM warehouse_receipt_items i WHERE i.package_id = p.dispatch_package_id)`,
+            [dispatchId, packages.map((pkg) => pkg.packageId)],
+        );
+    }
+
+    /** The coordinator has to decide: records the event the dispatch board reads and an audit log, and changes nothing else. */
+    private async alertCoordinator(existing: RmaPickupRow, data: RmaPickupRequestedData, options: TransactionOptions): Promise<void> {
+        const manager = this.manager(options);
+        await manager.query(
+            `INSERT INTO dispatch_events (dispatch_id, event_type, actor_type, metadata)
+             VALUES ($1, 'change_requires_attention', 'system', $2::jsonb)`,
+            [
+                existing.dispatch_id,
+                JSON.stringify({
+                    source: 'inventory',
+                    rmaId: data.rmaId,
+                    changeType: 'rma_changed',
+                    recordVersion: data.recordVersion,
+                    receivedAt: data.updatedAt,
+                    status: existing.status,
+                }),
+            ],
+        );
+        await manager.query(`INSERT INTO audit_logs (action, detail) VALUES ($1, $2)`, [
+            'rma_pickup_update_requires_coordinator',
+            JSON.stringify({ rmaId: data.rmaId, dispatchId: existing.dispatch_id, status: existing.status, recordVersion: data.recordVersion }),
+        ]);
+    }
+
+    private async findByRma(rmaId: string, options: TransactionOptions): Promise<RmaPickupRow | null> {
+        const [row] = (await this.manager(options).query(
+            `SELECT d.dispatch_id, d.route_batch_id, s.name AS status, d.version
+               FROM dispatches d
+               JOIN dispatch_types t ON t.dispatch_type_id = d.dispatch_type_id
+               JOIN dispatch_statuses s ON s.dispatch_status_id = d.dispatch_status_id
+              WHERE t.name = 'warehouse_return_pickup' AND d.source_order_ref = $1
+              ORDER BY d.dispatch_id LIMIT 1 FOR UPDATE OF d`,
+            [rmaId],
+        )) as RmaPickupRow[];
+        return row ?? null;
     }
 
     /**

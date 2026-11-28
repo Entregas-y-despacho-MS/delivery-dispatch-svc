@@ -28,7 +28,7 @@ import { MemoryInboundMessageLogAdapter } from '../../src/plugins/messaging/memo
 import { MemoryInboundMessageRejectionAdapter } from '../../src/plugins/messaging/memory/memory-inbound-message-rejection.adapter.js';
 import { MemoryInboundMessageTransactionAdapter } from '../../src/plugins/messaging/memory/memory-inbound-message-transaction.adapter.js';
 import { MemoryMessageBusAdapter } from '../../src/plugins/messaging/memory/memory-message-bus.adapter.js';
-import { MemoryPickupOrderService, MemoryRmaSyncStateAdapter } from './memory-rma-pickup.js';
+import { MemoryPickupOrderService, MemoryRmaAuthorizationService, MemoryRmaSyncStateAdapter } from './memory-rma-pickup.js';
 import {
     createReceiptIntake,
     MemoryWarehouseReceiptStore,
@@ -163,7 +163,7 @@ export async function createHarness() {
         emit: (event: string, payload: unknown) => {
             emitted.push({ event, payload });
         },
-    } as never).onModuleInit();
+    } as never, new MemoryRmaAuthorizationService()).onModuleInit();
 
     await new WarehouseReceiptConsumer(
         bus,
