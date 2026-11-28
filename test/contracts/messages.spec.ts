@@ -393,13 +393,51 @@ describe('contratos de mensajes: reglas de negocio', () => {
       expect(example('inventory.return.authorization_rejected').data.authorizationRequestId).toBe(id);
     });
 
-    it('la solicitud sigue válida sin los campos nuevos y admite referencias, no URL', () => {
+    // ST-308.2: version 2 is what Dispatch emits; version 1 stays valid only for messages already queued.
+    describe('dispatch.rma.authorization_requested (ST-308.2)', () => {
       const topic = 'dispatch.rma.authorization_requested';
-      expect(validate(topic, example(topic))).toBe(true);
-      expect(validate(topic, mutated(topic, (m) => { m.data.complaintId = 57; m.data.evidenceRefs = ['evidence:7f3a2c91']; }))).toBe(true);
-      for (const bad of ['https://host/a.jpg', '/uploads/a.jpg', 'foto uno', 'data:image/png;base64,AAAA']) {
-        expect(validate(topic, mutated(topic, (m) => { m.data.evidenceRefs = [bad]; }))).toBe(false);
-      }
+      const legacy = (change: (m: any) => void = () => {}) => mutated(topic, (m) => {
+        m.schemaVersion = 1;
+        delete m.data.complaintId;
+        delete m.data.evidenceRefs;
+        change(m);
+      });
+
+      it('la versión 2 exige el reclamo y las referencias de evidencia, aunque la lista vaya vacía', () => {
+        expect(validate(topic, example(topic))).toBe(true);
+        expect(example(topic).schemaVersion).toBe(2);
+        expect(validate(topic, mutated(topic, (m) => { m.data.evidenceRefs = []; }))).toBe(true);
+        expect(validate(topic, mutated(topic, (m) => { delete m.data.complaintId; }))).toBe(false);
+        expect(validate(topic, mutated(topic, (m) => { delete m.data.evidenceRefs; }))).toBe(false);
+        expect(validate(topic, mutated(topic, (m) => { m.data.complaintId = 0; }))).toBe(false);
+      });
+
+      it('la versión 1 sigue válida sin los campos nuevos y no admite los de la versión 2', () => {
+        expect(validate(topic, legacy())).toBe(true);
+        expect(validate(topic, legacy((m) => { m.data.complaintId = 57; }))).toBe(false);
+        expect(validate(topic, legacy((m) => { m.data.evidenceRefs = []; }))).toBe(false);
+        expect(validate(topic, mutated(topic, (m) => { m.schemaVersion = 3; }))).toBe(false);
+      });
+
+      it('admite referencias opacas, no URL, rutas ni contenido', () => {
+        expect(validate(topic, mutated(topic, (m) => { m.data.evidenceRefs = ['evidence:7f3a2c91', '019a9a1c-2d4e-7a10-8b3f-5c6d7e8f9a01']; }))).toBe(true);
+        for (const bad of ['https://host/a.jpg', '/uploads/a.jpg', 'foto uno', 'data:image/png;base64,AAAA']) {
+          expect(validate(topic, mutated(topic, (m) => { m.data.evidenceRefs = [bad]; }))).toBe(false);
+        }
+      });
+
+      it('limita las referencias a 20 y no admite repetidas', () => {
+        const refs = (n: number) => Array.from({ length: n }, (_, i) => `evidence-${i}`);
+        expect(validate(topic, mutated(topic, (m) => { m.data.evidenceRefs = refs(20); }))).toBe(true);
+        expect(validate(topic, mutated(topic, (m) => { m.data.evidenceRefs = refs(21); }))).toBe(false);
+        expect(validate(topic, mutated(topic, (m) => { m.data.evidenceRefs = ['a', 'a']; }))).toBe(false);
+      });
+
+      it('no admite datos del cliente ni el contenido de la investigación', () => {
+        for (const key of ['customerName', 'phone', 'email', 'address', 'findings', 'trackingToken']) {
+          expect(validate(topic, mutated(topic, (m) => { m.data[key] = 'x'; }))).toBe(false);
+        }
+      });
     });
 
     it('la recepción de un RMA se correlaciona por referenceType rma y referenceId', () => {

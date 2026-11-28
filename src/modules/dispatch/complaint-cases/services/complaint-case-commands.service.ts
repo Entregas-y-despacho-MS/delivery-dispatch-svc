@@ -19,7 +19,12 @@ import {
     InvalidComplaintAssigneeException,
     InvalidComplaintTransitionException,
 } from '../exceptions/index.js';
-import { RMA_AUTHORIZATION_REQUESTED_TOPIC } from '../utils/rma-authorization-message.js';
+import {
+    RMA_AUTHORIZATION_REQUESTED_TOPIC,
+    RMA_AUTHORIZATION_SCHEMA_VERSION,
+    RMA_EVIDENCE_TYPES,
+    RMA_MAX_EVIDENCE_REFS,
+} from '../utils/rma-authorization-message.js';
 import { ComplaintCasesService } from './complaint-cases.service.js';
 
 const DELIVERY_DISPATCH_TYPE = 'delivery';
@@ -114,7 +119,10 @@ export class ComplaintCaseCommandsService {
 
             const now = new Date();
             // `authorizationRequestId` is the messageId of the request, so the answer from Inventory finds the case.
-            const request = dto.verdict === 'request_RMA' ? this.buildAuthorizationRequest(row, dto, now) : null;
+            // Built before the UPDATE, so an invalid reference answers 422 and nothing is written or queued.
+            const request = dto.verdict === 'request_RMA'
+                ? this.buildAuthorizationRequest(row, dto, now, await this.findEvidenceRefs(manager, row.dispatch_id))
+                : null;
             await manager.query(
                 `UPDATE delivery_complaint_cases
                     SET investigation_status = 'decided', verdict = $2, decision_reason = $3, findings = $4,
@@ -184,17 +192,32 @@ export class ComplaintCaseCommandsService {
             && row.findings === dto.findings;
     }
 
-    private buildAuthorizationRequest(row: LockedCaseRow, dto: IssueComplaintVerdictDto, requestedAt: Date) {
+    /** Ids of the photo and signature records of the delivered dispatch, oldest first (read in the transaction that holds the case). */
+    private async findEvidenceRefs(manager: EntityManager, dispatchId: number): Promise<string[]> {
+        const rows: { delivery_evidence_id: string }[] = await manager.query(
+            `SELECT delivery_evidence_id
+               FROM delivery_evidences
+              WHERE dispatch_id = $1 AND type = ANY($2)
+              ORDER BY created_at, delivery_evidence_id
+              LIMIT $3`,
+            [dispatchId, RMA_EVIDENCE_TYPES, RMA_MAX_EVIDENCE_REFS],
+        );
+        return rows.map((evidence) => evidence.delivery_evidence_id);
+    }
+
+    private buildAuthorizationRequest(row: LockedCaseRow, dto: IssueComplaintVerdictDto, requestedAt: Date, evidenceRefs: string[]) {
         // The contract caps the order id at 64 characters while the column allows 100: answer 422 instead of failing in the outbox.
         if (!row.source_order_ref || row.source_order_ref.length > MAX_ORDER_REF_LENGTH) throw new ComplaintOrderReferenceInvalidException();
         const messageId = generateMessageId();
         return buildEnvelope({
             type: RMA_AUTHORIZATION_REQUESTED_TOPIC,
             source: 'dispatch',
+            schemaVersion: RMA_AUTHORIZATION_SCHEMA_VERSION,
             occurredAt: requestedAt,
             messageId,
             data: {
                 authorizationRequestId: messageId,
+                complaintId: row.complaint_id,
                 crmCaseId: row.crm_case_id,
                 caseVersion: row.case_version,
                 dispatchId: row.dispatch_id,
@@ -203,6 +226,7 @@ export class ComplaintCaseCommandsService {
                 reasonCode: row.reason_code,
                 decisionReason: dto.decisionReason,
                 affectedItems: row.affected_items,
+                evidenceRefs,
                 requestedAt: requestedAt.toISOString(),
             },
         });
