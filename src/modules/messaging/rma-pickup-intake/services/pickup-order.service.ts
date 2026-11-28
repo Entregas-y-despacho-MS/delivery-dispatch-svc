@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { RejectedMessageException } from '../../../../plugins/messaging/exceptions/rejected-message.exception.js';
 import type { TransactionOptions } from '../../../../plugins/messaging/inbound-message-transaction.port.js';
 import type { ManualPickupCreated, ManualPickupInput } from '../domain/manual-pickup.types.js';
-import type { RmaPickupRequestedData } from '../domain/rma-pickup-message.types.js';
+import type { RmaPickupCancelledData, RmaPickupRequestedData } from '../domain/rma-pickup-message.types.js';
 import { WarehouseNotAvailableException } from '../exceptions/index.js';
 
 /**
@@ -42,6 +42,11 @@ interface RmaPickupRow {
  *   a `change_requires_attention` event and an audit log tell the coordinator;
  * - `ignored_cancelled`: the stop was cancelled, and a later version does not reopen it.
  */
+export type RmaPickupCancelOutcome =
+    | { kind: 'cancelled'; dispatchId: number; previousStatus: string; version: number }
+    | { kind: 'attention_required'; dispatchId: number; status: string }
+    | { kind: 'already_cancelled'; dispatchId: number };
+
 export type RmaPickupOutcome =
     | { kind: 'created'; dispatchId: number; status: string }
     | { kind: 'updated'; dispatchId: number; status: string; previousStatus: string; version: number }
@@ -150,7 +155,7 @@ export class PickupOrderService {
             return { kind: 'ignored_cancelled', dispatchId: existing.dispatch_id, status: existing.status };
         }
         if (existing.route_batch_id !== null || !EDITABLE_RMA_STATUSES.has(existing.status)) {
-            await this.alertCoordinator(existing, data, options);
+            await this.alertCoordinator(existing, { rmaId: data.rmaId, recordVersion: data.recordVersion, changeType: 'rma_changed', receivedAt: data.updatedAt, action: 'rma_pickup_update_requires_coordinator' }, options);
             return { kind: 'attention_required', dispatchId: existing.dispatch_id, status: existing.status };
         }
         return await this.updateFromRma(existing, data, options);
@@ -244,8 +249,57 @@ export class PickupOrderService {
         );
     }
 
+    /**
+     * Cancels the single stop of an RMA, only because Inventory confirmed the cancellation (ST-308.3). The stop must not be
+     * in a route batch nor past `address_review`/`pickup_scheduled`: otherwise it is left as it is and the coordinator is
+     * alerted, because a cancelled stop must not keep occupying a route. Repeating the cancellation of a cancelled stop does
+     * nothing. Throws `RejectedMessageException` (`unknown_rma`) before writing when the RMA has no stop.
+     */
+    async cancelFromRma(data: RmaPickupCancelledData, options: TransactionOptions): Promise<RmaPickupCancelOutcome> {
+        const existing = await this.findByRma(data.rmaId, options);
+        if (!existing) {
+            throw new RejectedMessageException(
+                [{ path: '/data/rmaId', keyword: 'unknownRma', message: `RMA ${data.rmaId} has no pickup.` }],
+                'unknown_rma',
+            );
+        }
+        if (existing.status === 'cancelled') return { kind: 'already_cancelled', dispatchId: existing.dispatch_id };
+        if (existing.route_batch_id !== null || !EDITABLE_RMA_STATUSES.has(existing.status)) {
+            await this.alertCoordinator(existing, { rmaId: data.rmaId, recordVersion: data.recordVersion, changeType: 'rma_cancelled', receivedAt: data.cancelledAt, action: 'rma_pickup_cancel_requires_coordinator' }, options);
+            return { kind: 'attention_required', dispatchId: existing.dispatch_id, status: existing.status };
+        }
+        const manager = this.manager(options);
+        await manager.query(
+            `UPDATE dispatches
+                SET dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = 'cancelled'), updated_at = NOW()
+              WHERE dispatch_id = $1`,
+            [existing.dispatch_id],
+        );
+        await manager.query(
+            `INSERT INTO dispatch_events (dispatch_id, event_type, actor_type, metadata)
+             VALUES ($1, 'cancelled_from_rma', 'system', $2::jsonb)`,
+            [
+                existing.dispatch_id,
+                JSON.stringify({
+                    source: 'inventory',
+                    rmaId: data.rmaId,
+                    recordVersion: data.recordVersion,
+                    reasonCode: data.reasonCode,
+                    cancelledAt: data.cancelledAt,
+                    cancellationRequestId: data.cancellationRequestId ?? null,
+                    previousStatus: existing.status,
+                }),
+            ],
+        );
+        return { kind: 'cancelled', dispatchId: existing.dispatch_id, previousStatus: existing.status, version: existing.version };
+    }
+
     /** The coordinator has to decide: records the event the dispatch board reads and an audit log, and changes nothing else. */
-    private async alertCoordinator(existing: RmaPickupRow, data: RmaPickupRequestedData, options: TransactionOptions): Promise<void> {
+    private async alertCoordinator(
+        existing: RmaPickupRow,
+        change: { rmaId: string; recordVersion: number; changeType: 'rma_changed' | 'rma_cancelled'; receivedAt: string; action: string },
+        options: TransactionOptions,
+    ): Promise<void> {
         const manager = this.manager(options);
         await manager.query(
             `INSERT INTO dispatch_events (dispatch_id, event_type, actor_type, metadata)
@@ -254,17 +308,17 @@ export class PickupOrderService {
                 existing.dispatch_id,
                 JSON.stringify({
                     source: 'inventory',
-                    rmaId: data.rmaId,
-                    changeType: 'rma_changed',
-                    recordVersion: data.recordVersion,
-                    receivedAt: data.updatedAt,
+                    rmaId: change.rmaId,
+                    changeType: change.changeType,
+                    recordVersion: change.recordVersion,
+                    receivedAt: change.receivedAt,
                     status: existing.status,
                 }),
             ],
         );
         await manager.query(`INSERT INTO audit_logs (action, detail) VALUES ($1, $2)`, [
-            'rma_pickup_update_requires_coordinator',
-            JSON.stringify({ rmaId: data.rmaId, dispatchId: existing.dispatch_id, status: existing.status, recordVersion: data.recordVersion }),
+            change.action,
+            JSON.stringify({ rmaId: change.rmaId, dispatchId: existing.dispatch_id, status: existing.status, recordVersion: change.recordVersion }),
         ]);
     }
 

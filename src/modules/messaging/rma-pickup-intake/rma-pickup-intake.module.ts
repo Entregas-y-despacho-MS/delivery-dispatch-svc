@@ -7,6 +7,7 @@ import { ComplaintCasesModule } from '../../dispatch/complaint-cases/complaint-c
 import { PickupOrderService } from './services/pickup-order.service.js';
 import { RmaAuthorizationRejectedConsumer } from './services/rma-authorization-rejected-consumer.service.js';
 import { RmaAuthorizationService } from './services/rma-authorization.service.js';
+import { RmaCancelledConsumer } from './services/rma-cancelled-consumer.service.js';
 import { RmaPickupConsumer } from './services/rma-pickup-consumer.service.js';
 
 /**
@@ -23,6 +24,7 @@ import { RmaPickupConsumer } from './services/rma-pickup-consumer.service.js';
         RmaAuthorizationService,
         RmaPickupConsumer,
         RmaAuthorizationRejectedConsumer,
+        RmaCancelledConsumer,
     ],
     exports:   [PickupOrderService, RmaAuthorizationService],
 })

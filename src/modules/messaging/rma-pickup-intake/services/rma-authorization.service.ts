@@ -2,7 +2,7 @@ import { Injectable } from '@nestjs/common';
 import { RejectedMessageException } from '../../../../plugins/messaging/exceptions/rejected-message.exception.js';
 import type { TransactionOptions } from '../../../../plugins/messaging/inbound-message-transaction.port.js';
 import { ComplaintUpdateOutboxService } from '../../../dispatch/complaint-cases/services/complaint-update-outbox.service.js';
-import type { RmaPickupRequestedData } from '../domain/rma-pickup-message.types.js';
+import type { RmaPickupCancelledData, RmaPickupRequestedData } from '../domain/rma-pickup-message.types.js';
 
 /** Outcome Inventory reported for an authorization request, as stored in `delivery_complaint_cases.authorization_status`. */
 export type RmaAuthorizationStatus = 'approved' | 'rejected' | 'cancelled';
@@ -162,6 +162,55 @@ export class RmaAuthorizationService {
             { reasonCode: data.reasonCode },
         );
         return alreadyRejected ? 'updated' : 'recorded';
+    }
+
+    /**
+     * Correlation of `inventory.return.cancelled`: the case of the RMA, locked, or `null` for an RMA that did not come from a
+     * complaint (Inventory can cancel one on its own). When the message names an `authorizationRequestId` it must be the
+     * case's: an id Dispatch does not know is `unknown_authorization`, one that belongs to another case or RMA is
+     * `ambiguous_correlation`. Throws `RejectedMessageException` before writing anything.
+     */
+    async correlateCancellation(data: RmaPickupCancelledData, options: TransactionOptions): Promise<AuthorizationCase | null> {
+        const linked = await this.lockByRmaId(data.rmaId, options);
+        if (data.authorizationRequestId === undefined || linked?.authorizationRequestId === data.authorizationRequestId) return linked;
+
+        const named = await this.lockByAuthorizationRequestId(data.authorizationRequestId, options);
+        if (!named) {
+            throw reject('unknown_authorization', '/data/authorizationRequestId', 'unknownAuthorization', `Unknown authorization request ${data.authorizationRequestId}.`);
+        }
+        throw reject('ambiguous_correlation', '/data/authorizationRequestId', 'ambiguousCorrelation', 'The authorization request does not belong to this RMA.');
+    }
+
+    /**
+     * Records on the case that its approved RMA was cancelled, and tells CRM, in the same transaction. Only an approved case
+     * changes (a repeated cancellation, or a case already cancelled, does nothing). It is called when the stop really was
+     * cancelled, so CRM never hears about a cancellation that did not happen.
+     */
+    async recordCancellation(complaint: AuthorizationCase, data: RmaPickupCancelledData, pickupDispatchId: number, options: TransactionOptions): Promise<void> {
+        if (complaint.authorizationStatus !== 'approved') return;
+        const manager = this.manager(options);
+        await manager.query(
+            `UPDATE delivery_complaint_cases
+                SET authorization_status = 'cancelled', authorization_reason_code = $2, authorization_decided_at = $3,
+                    authorization_record_version = NULL
+              WHERE delivery_complaint_case_id = $1`,
+            [complaint.complaintId, data.reasonCode, data.cancelledAt],
+        );
+        await this.updates.record(
+            manager,
+            { complaintId: complaint.complaintId, crmCaseId: complaint.crmCaseId, caseVersion: complaint.caseVersion, dispatchId: complaint.dispatchId },
+            'pickup_cancelled',
+            new Date(data.cancelledAt),
+            { rmaId: data.rmaId, pickupDispatchId, reasonCode: data.reasonCode },
+        );
+    }
+
+    private async lockByRmaId(rmaId: string, options: TransactionOptions): Promise<AuthorizationCase | null> {
+        const [row] = (await this.manager(options).query(
+            `SELECT ${CASE_COLUMNS} FROM delivery_complaint_cases WHERE rma_id = $1 FOR UPDATE`,
+            [rmaId],
+        )) as AuthorizationCaseRow[];
+        return row ? toCase(row) : null;
     }
 
     async lockByAuthorizationRequestId(authorizationRequestId: string, options: TransactionOptions): Promise<AuthorizationCase | null> {

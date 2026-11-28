@@ -13,6 +13,7 @@ import { INVENTORY_RETURN_REQUESTED_TOPIC, RmaPickupConsumer } from './services/
 import { PickupOrderService } from './services/pickup-order.service.js';
 import { RmaAuthorizationService } from './services/rma-authorization.service.js';
 import { INVENTORY_RETURN_AUTHORIZATION_REJECTED_TOPIC, RmaAuthorizationRejectedConsumer } from './services/rma-authorization-rejected-consumer.service.js';
+import { INVENTORY_RETURN_CANCELLED_TOPIC, RmaCancelledConsumer } from './services/rma-cancelled-consumer.service.js';
 
 /**
  * ST-308.3 (approval and versioned update) against PostgreSQL with delivery-dispatch-db migration 036 or later. Skipped
@@ -62,6 +63,7 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
         return [
             new RmaPickupConsumer(bus as never, transaction as never, syncStates as never, new PickupOrderService(), events as never, authorizations),
             new RmaAuthorizationRejectedConsumer(bus as never, transaction as never, authorizations),
+            new RmaCancelledConsumer(bus as never, transaction as never, syncStates as never, new PickupOrderService(), events as never, authorizations),
         ];
     };
 
@@ -84,6 +86,14 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
             occurredAt: '2026-11-28T14:00:00Z', data,
         };
         return await handlers.get(INVENTORY_RETURN_REQUESTED_TOPIC)!(envelope);
+    };
+    const cancel = async (rmaId: string, extra: Record<string, unknown> = {}) => {
+        const envelope: MessageEnvelope = {
+            messageId: randomUUID(), type: INVENTORY_RETURN_CANCELLED_TOPIC, source: 'inventory', schemaVersion: 1,
+            occurredAt: '2026-11-28T16:00:00Z',
+            data: { rmaId, recordVersion: 2, cancelledAt: '2026-11-28T16:00:00Z', reasonCode: 'CUSTOMER_WITHDREW', ...extra },
+        };
+        return await handlers.get(INVENTORY_RETURN_CANCELLED_TOPIC)!(envelope);
     };
     const reject = async (authorizationRequestId: string, extra: Record<string, unknown> = {}) => {
         const envelope: MessageEnvelope = {
@@ -383,6 +393,96 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
 
             expect((error as RejectedMessageException).reasonCode).toBe('authorization_already_rejected');
             expect(await pickupsOf(rmaId)).toEqual([]);
+        });
+    });
+
+    describe('cancellation confirmed by Inventory', () => {
+        const approved = async () => {
+            const complaint = await newCase();
+            const rmaId = rma();
+            await send(requested(rmaId, { authorizationRequestId: complaint.authorizationRequestId }), 2);
+            const [stop] = await pickupsOf(rmaId);
+            return { complaint, rmaId, stop };
+        };
+        const statusOf = async (complaintId: number) =>
+            ((await manager().query(`SELECT authorization_status, authorization_reason_code FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`, [complaintId])) as {
+                authorization_status: string; authorization_reason_code: string | null;
+            }[])[0];
+
+        it('cancels the stop, marks the case cancelled and tells CRM, in one transaction', async () => {
+            const { complaint, rmaId, stop } = await approved();
+
+            await cancel(rmaId, { authorizationRequestId: complaint.authorizationRequestId });
+
+            expect((await pickupsOf(rmaId))[0]).toMatchObject({ dispatch_id: stop.dispatch_id, status: 'cancelled' });
+            expect(await statusOf(complaint.complaintId)).toEqual({ authorization_status: 'cancelled', authorization_reason_code: 'CUSTOMER_WITHDREW' });
+            expect((await caseOf(complaint.complaintId)).rma_id).toBe(rmaId);
+            const updates = await outboxOf(complaint.crmCaseId);
+            expect(updates.map((u) => u.data.status)).toEqual(['authorization_approved', 'pickup_cancelled']);
+            expect(updates[1].data).toMatchObject({ rmaId, pickupDispatchId: stop.dispatch_id, reasonCode: 'CUSTOMER_WITHDREW', recordVersion: 2 });
+            expect(await eventTypes(stop.dispatch_id)).toEqual(['created_from_rma', 'cancelled_from_rma']);
+            expect(events.emit).toHaveBeenLastCalledWith('dispatch.status_changed', expect.objectContaining({ dispatchId: stop.dispatch_id, status: 'cancelled', previousStatus: 'pickup_scheduled' }));
+        });
+
+        it('an old or repeated version changes nothing, and a later `requested` does not reopen the stop', async () => {
+            const { complaint, rmaId, stop } = await approved();
+            await cancel(rmaId, { recordVersion: 3 });
+
+            await cancel(rmaId, { recordVersion: 3, reasonCode: 'OTHER_CAUSE' });
+            await cancel(rmaId, { recordVersion: 2, reasonCode: 'OLDER_CAUSE' });
+            await send(requested(rmaId, { authorizationRequestId: complaint.authorizationRequestId, recordVersion: 4, pickupAddress: { line: 'Reabierta', location: INSIDE } }), 2);
+
+            expect((await pickupsOf(rmaId))[0]).toMatchObject({ dispatch_id: stop.dispatch_id, status: 'cancelled', delivery_address: 'Av. Siempre Viva 123' });
+            expect((await statusOf(complaint.complaintId)).authorization_reason_code).toBe('CUSTOMER_WITHDREW');
+            expect(await outboxOf(complaint.crmCaseId)).toHaveLength(2);
+        });
+
+        it('a stop already in a route batch is not cancelled: the case and CRM keep what is true, the coordinator is alerted', async () => {
+            const { complaint, rmaId, stop } = await approved();
+            await manager().query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = $2`, [batchId, stop.dispatch_id]);
+
+            await cancel(rmaId);
+
+            expect((await pickupsOf(rmaId))[0].status).toBe('pickup_scheduled');
+            expect((await statusOf(complaint.complaintId)).authorization_status).toBe('approved');
+            expect(await outboxOf(complaint.crmCaseId)).toHaveLength(1);
+            expect(await eventTypes(stop.dispatch_id)).toEqual(['created_from_rma', 'change_requires_attention']);
+            expect(lastVersion.get(rmaId)).toBe(2);
+        });
+
+        it('rejects an RMA without a stop, and an authorizationRequestId that is not the case\'s', async () => {
+            const unknownRma = await cancel(rma()).catch((e: unknown) => e);
+            expect((unknownRma as RejectedMessageException).reasonCode).toBe('unknown_rma');
+
+            // Fixtures first: a message that creates a stop holds the tracking-code counter until the test transaction ends.
+            const other = await newCase();
+            const { complaint, rmaId, stop } = await approved();
+            const ambiguous = await cancel(rmaId, { authorizationRequestId: other.authorizationRequestId }).catch((e: unknown) => e);
+            const unknownAuth = await cancel(rmaId, { authorizationRequestId: randomUUID() }).catch((e: unknown) => e);
+
+            expect((ambiguous as RejectedMessageException).reasonCode).toBe('ambiguous_correlation');
+            expect((unknownAuth as RejectedMessageException).reasonCode).toBe('unknown_authorization');
+            expect((await pickupsOf(rmaId))[0]).toMatchObject({ dispatch_id: stop.dispatch_id, status: 'pickup_scheduled' });
+            expect((await statusOf(complaint.complaintId)).authorization_status).toBe('approved');
+        });
+
+        it('Inventory can cancel on its own an RMA that did not come from a complaint', async () => {
+            const legacy = rma();
+            await send(requested(legacy), 1);
+
+            await cancel(legacy, { recordVersion: 2 });
+
+            expect((await pickupsOf(legacy))[0].status).toBe('cancelled');
+        });
+
+        it('a rejection cannot follow a cancellation of the same request', async () => {
+            const { complaint, rmaId } = await approved();
+            await cancel(rmaId);
+
+            const error = await reject(complaint.authorizationRequestId).catch((e: unknown) => e);
+
+            expect((error as RejectedMessageException).reasonCode).toBe('authorization_already_approved');
+            expect((await statusOf(complaint.complaintId)).authorization_status).toBe('cancelled');
         });
     });
 });
