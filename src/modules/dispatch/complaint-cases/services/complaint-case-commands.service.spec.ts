@@ -45,8 +45,16 @@ function setup(row: Record<string, unknown> | null, assigneeRole: string | null 
     const outbox = { enqueue: vi.fn(async (envelope: MessageEnvelope, options: unknown) => { enqueued.push({ envelope, options }); return true; }) };
     const detail = { complaintId: 12 };
     const cases = { findOne: vi.fn(async () => detail) };
-    const service = new ComplaintCaseCommandsService(dataSource as never, outbox as never, cases as never);
-    return { service, manager, updates, evidenceReads, outbox, enqueued, cases, detail };
+    // ST-299.2: the update for CRM. The service itself is covered by its own spec; here only how the commands call it.
+    const recorded: { manager: unknown; complaint: unknown; status: string; changedAt: Date }[] = [];
+    const updateOutbox = {
+        record: vi.fn(async (m: unknown, complaint: unknown, status: string, changedAt: Date) => {
+            recorded.push({ manager: m, complaint, status, changedAt });
+            return { messageId: 'msg', recordVersion: recorded.length };
+        }),
+    };
+    const service = new ComplaintCaseCommandsService(dataSource as never, outbox as never, cases as never, updateOutbox as never);
+    return { service, manager, updates, evidenceReads, outbox, enqueued, cases, detail, updateOutbox, recorded };
 }
 
 const assignDto = (overrides: Partial<AssignComplaintCaseDto> = {}) => Object.assign(new AssignComplaintCaseDto(), { expectedVersion: 1 }, overrides);
@@ -350,6 +358,92 @@ describe('ComplaintCaseCommandsService.issueVerdict', () => {
 
         expect(evidenceReads).toHaveLength(0);
         expect(outbox.enqueue).not.toHaveBeenCalled();
+    });
+});
+
+describe('ComplaintCaseCommandsService — update for CRM (ST-299.2)', () => {
+    const COMPLAINT = { complaintId: 12, crmCaseId: 'CRM-CASE-1', caseVersion: 1, dispatchId: 482 };
+    const investigating = (overrides: Record<string, unknown> = {}) =>
+        lockedRow({ investigation_status: 'in_investigation', assigned_user_id: 3, ...overrides });
+
+    it('starting the investigation queues under_investigation in the same transaction, with the instant it stores', async () => {
+        const { service, manager, updates, recorded } = setup(lockedRow({ investigation_status: 'assigned', assigned_user_id: ACTOR }));
+
+        await service.startInvestigation(12, startDto());
+
+        expect(recorded).toHaveLength(1);
+        expect(recorded[0]).toMatchObject({ manager, complaint: COMPLAINT, status: 'under_investigation' });
+        expect(recorded[0].changedAt).toBe(updates[0].args[1]);
+    });
+
+    it.each([
+        ['no_return_required', 'no_return_required'],
+        ['not_confirmed', 'not_confirmed'],
+        ['request_RMA', 'authorization_pending'],
+    ] as const)('the %s verdict queues %s, with the instant it stores', async (verdict, status) => {
+        const { service, manager, updates, recorded } = setup(investigating());
+
+        await service.issueVerdict(12, verdictDto({ verdict }), ACTOR);
+
+        expect(recorded).toHaveLength(1);
+        expect(recorded[0]).toMatchObject({ manager, complaint: COMPLAINT, status });
+        expect(recorded[0].changedAt).toBe(updates[0].args[5]);
+    });
+
+    it('request_RMA queues both the authorization request and the update, once each', async () => {
+        const { service, recorded, enqueued } = setup(investigating());
+
+        await service.issueVerdict(12, verdictDto({ verdict: 'request_RMA' }), ACTOR);
+
+        expect(enqueued).toHaveLength(1);
+        expect(recorded).toHaveLength(1);
+    });
+
+    it('carries the version of the case CRM sent, not the one of the command', async () => {
+        const { service, recorded } = setup(investigating({ case_version: 5 }));
+
+        await service.issueVerdict(12, verdictDto({ expectedVersion: 5, verdict: 'not_confirmed' }), ACTOR);
+
+        expect(recorded[0].complaint).toMatchObject({ caseVersion: 5 });
+    });
+
+    it('assigning queues nothing: received and assigned are internal states', async () => {
+        const { service, recorded } = setup(lockedRow());
+
+        await service.assign(12, assignDto(), ACTOR);
+
+        expect(recorded).toHaveLength(0);
+    });
+
+    it('a repeated start or verdict queues nothing', async () => {
+        const started = setup(lockedRow({ investigation_status: 'in_investigation', assigned_user_id: 3 }));
+        await started.service.startInvestigation(12, startDto());
+        const decided = setup(lockedRow({
+            investigation_status: 'decided', assigned_user_id: 3, verdict: 'not_confirmed',
+            decision_reason: 'No damage found.', findings: 'The photos show an intact package.',
+        }));
+        await decided.service.issueVerdict(12, verdictDto({ verdict: 'not_confirmed' }), ACTOR);
+
+        expect(started.recorded).toHaveLength(0);
+        expect(decided.recorded).toHaveLength(0);
+    });
+
+    it.each([
+        ['an old version', () => setup(investigating({ case_version: 2 })), 1],
+        ['a dispatch that is not delivered', () => setup(investigating({ dispatch_status: 'returned' })), 1],
+        ['an invalid order reference for request_RMA', () => setup(investigating({ source_order_ref: '' })), 1],
+    ])('a verdict refused for %s queues nothing', async (_name, build) => {
+        const { service, recorded } = build();
+
+        await expect(service.issueVerdict(12, verdictDto({ verdict: 'request_RMA' }), ACTOR)).rejects.toThrow();
+        expect(recorded).toHaveLength(0);
+    });
+
+    it('fails the whole command when the update cannot be queued, so nothing is committed', async () => {
+        const { service, updateOutbox } = setup(investigating());
+        updateOutbox.record.mockRejectedValueOnce(new Error('outbox down'));
+
+        await expect(service.issueVerdict(12, verdictDto({ verdict: 'not_confirmed' }), ACTOR)).rejects.toThrow('outbox down');
     });
 });
 

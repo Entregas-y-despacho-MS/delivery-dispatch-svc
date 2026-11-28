@@ -122,6 +122,13 @@ describe('/complaint-cases (e2e, ST-45.2)', () => {
         `SELECT message_id, type, payload FROM outbound_messages WHERE type = $1 AND payload->'data'->>'crmCaseId' = $2`,
         [RMA_TOPIC, crmCaseId],
     );
+    /** The `dispatch.delivery_complaint.updated` queued for a case, oldest version first (ST-299.2). */
+    const updateMessages = (crmCaseId: string) => db.query(
+        `SELECT message_id, status, crm_case_id, record_version, payload
+           FROM outbound_messages WHERE type = 'dispatch.delivery_complaint.updated' AND crm_case_id = $1 ORDER BY record_version`,
+        [crmCaseId],
+    ) as Promise<{ message_id: string; status: string; crm_case_id: string; record_version: number; payload: { messageId: string; data: Record<string, unknown> } }[]>;
+    const publicStatuses = async (crmCaseId: string) => (await updateMessages(crmCaseId)).map((m) => `${m.record_version}:${m.payload.data['status']}`);
     /** One evidence record of a dispatch, with data that must never leave in the message. Returns its id. */
     const addEvidence = async (dispatchId: number, type: 'photo' | 'signature' | 'otp', createdAt: string): Promise<string> => (await db.query(
         `INSERT INTO delivery_evidences (delivery_evidence_id, dispatch_id, type, file_url, captured_at, receiver_name, receiver_document, created_at)
@@ -544,6 +551,90 @@ describe('/complaint-cases (e2e, ST-45.2)', () => {
 
             expect(res.status).toBe(404);
             expect(res.body.error).toBe('COMPLAINT_CASE_NOT_FOUND');
+        });
+
+        describe('avisos de actualización a CRM (ST-299.2)', () => {
+            it.each([
+                ['no_return_required', 'no_return_required'],
+                ['not_confirmed', 'not_confirmed'],
+            ])('el dictamen %s deja una sola actualización %s, correlacionada y en orden de versión', async (verdict, status) => {
+                const fx = await makeCase({ zone: zoneIds[0], batch: openBatchId });
+
+                await command(fx.caseId, 'assign', { expectedVersion: 1 });
+                expect(await updateMessages(fx.crmCaseId)).toHaveLength(0); // assigned is internal: nothing is published
+                await command(fx.caseId, 'start-investigation', { expectedVersion: 1 });
+                expect(await publicStatuses(fx.crmCaseId)).toEqual(['1:under_investigation']);
+                await command(fx.caseId, 'verdict', verdictBody(verdict), 'supervisor');
+
+                const messages = await updateMessages(fx.crmCaseId);
+                expect(await publicStatuses(fx.crmCaseId)).toEqual(['1:under_investigation', `2:${status}`]);
+                expect(messages.every((m) => m.status === 'pending')).toBe(true);
+                expect(messages[1].payload.data).toMatchObject({
+                    crmCaseId: fx.crmCaseId, complaintId: fx.caseId, dispatchId: fx.dispatchId, caseVersion: 1, recordVersion: 2,
+                    changedAt: expect.any(String),
+                });
+                expect(messages[1].payload.messageId).toBe(messages[1].message_id);
+                expect((await db.query(`SELECT outbound_record_version AS v FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`, [fx.caseId]))[0].v).toBe(2);
+            });
+
+            it('el dictamen request_RMA deja authorization_pending además de la solicitud a Inventarios, ambas en el outbox', async () => {
+                const fx = await makeCase({ zone: zoneIds[0], batch: openBatchId });
+                await walkToInvestigation(fx);
+
+                await command(fx.caseId, 'verdict', verdictBody('request_RMA'));
+
+                expect(await publicStatuses(fx.crmCaseId)).toEqual(['1:under_investigation', '2:authorization_pending']);
+                expect(await rmaMessages(fx.crmCaseId)).toHaveLength(1);
+                const [, pending] = await updateMessages(fx.crmCaseId);
+                expect(Object.keys(pending.payload.data)).not.toEqual(expect.arrayContaining(['rmaId', 'pickupDispatchId', 'receiptId']));
+            });
+
+            it('no lleva datos del cliente, la causal ni los hallazgos del dictamen', async () => {
+                const fx = await makeCase({ zone: zoneIds[0], batch: openBatchId });
+                await walkToInvestigation(fx);
+                await command(fx.caseId, 'verdict', verdictBody('not_confirmed'));
+
+                const serialized = JSON.stringify((await updateMessages(fx.crmCaseId)).map((m) => m.payload));
+                expect(serialized).not.toContain('Cliente Privado');
+                expect(serialized).not.toContain('Reason for not_confirmed');
+                expect(serialized).not.toContain('the photos were reviewed');
+                expect(serialized).not.toContain(fx.ref);
+            });
+
+            it('repetir iniciar y dictaminar, o dos dictámenes simultáneos, no generan una segunda salida lógica', async () => {
+                const fx = await makeCase({ zone: zoneIds[0], batch: openBatchId });
+                await walkToInvestigation(fx);
+                await command(fx.caseId, 'start-investigation', { expectedVersion: 1 });
+
+                await Promise.all([
+                    command(fx.caseId, 'verdict', verdictBody('not_confirmed')),
+                    command(fx.caseId, 'verdict', verdictBody('not_confirmed'), 'supervisor'),
+                ]);
+                await command(fx.caseId, 'verdict', verdictBody('not_confirmed'));
+
+                expect(await publicStatuses(fx.crmCaseId)).toEqual(['1:under_investigation', '2:not_confirmed']);
+            });
+
+            it('un comando rechazado no deja actualización ni gasta una versión', async () => {
+                const fx = await makeCase({ zone: zoneIds[0], batch: openBatchId });
+                await walkToInvestigation(fx);
+
+                const stale = await command(fx.caseId, 'verdict', verdictBody('not_confirmed', 9));
+
+                expect(stale.status).toBe(409);
+                expect(await publicStatuses(fx.crmCaseId)).toEqual(['1:under_investigation']);
+                expect((await db.query(`SELECT outbound_record_version AS v FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`, [fx.caseId]))[0].v).toBe(1);
+            });
+
+            it('cada caso lleva su propio contador', async () => {
+                const first = await makeCase({ zone: zoneIds[0], batch: openBatchId });
+                const second = await makeCase({ zone: zoneIds[0], batch: openBatchId });
+                await walkToInvestigation(first);
+                await walkToInvestigation(second);
+
+                expect(await publicStatuses(first.crmCaseId)).toEqual(['1:under_investigation']);
+                expect(await publicStatuses(second.crmCaseId)).toEqual(['1:under_investigation']);
+            });
         });
 
         describe('idempotencia', () => {

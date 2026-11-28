@@ -25,7 +25,16 @@ import {
     RMA_EVIDENCE_TYPES,
     RMA_MAX_EVIDENCE_REFS,
 } from '../utils/rma-authorization-message.js';
+import type { ComplaintPublicStatus, ComplaintUpdateCase } from '../utils/complaint-update-message.js';
 import { ComplaintCasesService } from './complaint-cases.service.js';
+import { ComplaintUpdateOutboxService } from './complaint-update-outbox.service.js';
+
+/** Public state CRM is told about for each verdict; `request_RMA` waits for Inventory, so it is `authorization_pending`. */
+const VERDICT_PUBLIC_STATUS: Record<ComplaintVerdict, ComplaintPublicStatus> = {
+    no_return_required: 'no_return_required',
+    not_confirmed: 'not_confirmed',
+    request_RMA: 'authorization_pending',
+};
 
 const DELIVERY_DISPATCH_TYPE = 'delivery';
 const MAX_ORDER_REF_LENGTH = 64;
@@ -65,6 +74,9 @@ interface LockedCaseRow {
  *   that each state is coherent). Only a case whose dispatch is `delivered` moves; the route batch is irrelevant.
  * - **RMA:** `request_RMA` stores the verdict and queues `dispatch.rma.authorization_requested` in the outbox
  *   within the same transaction. It creates no pickup: Inventory approves or rejects, and only then does one exist.
+ * - **Update for CRM (ST-299.2, ES-299):** starting the investigation and each verdict also queue one
+ *   `dispatch.delivery_complaint.updated` in that same transaction, so the change and its notice commit or roll back together.
+ *   Assigning does not (`received`/`assigned` are internal states), and a repeated command writes nothing, so it queues nothing.
  */
 @Injectable()
 export class ComplaintCaseCommandsService {
@@ -72,6 +84,7 @@ export class ComplaintCaseCommandsService {
         @InjectDataSource() private readonly dataSource: DataSource,
         private readonly outbox: OutboxService,
         private readonly cases: ComplaintCasesService,
+        private readonly updates: ComplaintUpdateOutboxService,
     ) {}
 
     async assign(id: number, dto: AssignComplaintCaseDto, actorId: number): Promise<ComplaintCaseDetailDto> {
@@ -100,12 +113,14 @@ export class ComplaintCaseCommandsService {
             this.assertTransition('start_investigation', row, ['assigned']);
             this.assertInvestigable(row);
 
+            const now = new Date();
             await manager.query(
                 `UPDATE delivery_complaint_cases
                     SET investigation_status = 'in_investigation', investigation_started_at = $2
                   WHERE delivery_complaint_case_id = $1`,
-                [row.complaint_id, new Date()],
+                [row.complaint_id, now],
             );
+            await this.updates.record(manager, this.complaintOf(row), 'under_investigation', now);
         });
         return await this.cases.findOne(id);
     }
@@ -131,6 +146,7 @@ export class ComplaintCaseCommandsService {
                 [row.complaint_id, dto.verdict, dto.decisionReason, dto.findings, actorId, now, request?.messageId ?? null],
             );
             if (request) await this.outbox.enqueue(request, { manager });
+            await this.updates.record(manager, this.complaintOf(row), VERDICT_PUBLIC_STATUS[dto.verdict], now);
         });
         return await this.cases.findOne(id);
     }
@@ -153,6 +169,11 @@ export class ComplaintCaseCommandsService {
             if (!row) throw new ComplaintCaseNotFoundException();
             await work(manager, row);
         });
+    }
+
+    /** What identifies the case in the update for CRM; `caseVersion` is the one just checked against the command's. */
+    private complaintOf(row: LockedCaseRow): ComplaintUpdateCase {
+        return { complaintId: row.complaint_id, crmCaseId: row.crm_case_id, caseVersion: row.case_version, dispatchId: row.dispatch_id };
     }
 
     private assertVersion(row: LockedCaseRow, expected: number): void {

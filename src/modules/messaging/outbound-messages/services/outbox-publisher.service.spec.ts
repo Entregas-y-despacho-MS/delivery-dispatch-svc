@@ -154,6 +154,28 @@ describe('OutboxPublisherService', () => {
             expect(JSON.parse(params[4] as string)).toMatchObject({ messageId: MESSAGE_ID, type: TYPE, attempts: 3 });
         });
 
+        it('stores the sanitized reason of the failure with the new schedule (ST-299.2)', async () => {
+            bus.publish.mockRejectedValue(new Error('broker down\n    at Publisher.send (/app/dist/publisher.js:10:5)'));
+
+            await service().publishPending();
+
+            const params = schedule()!.params;
+            expect(schedule()!.sql).toContain('last_error = $7');
+            expect(params[6]).toBe('broker down');
+        });
+
+        it('stores the sanitized reason when it gives up, in the same statement as the status change', async () => {
+            claimed = [row(MESSAGE_ID, 50, 240 * MINUTE)];
+            bus.publish.mockRejectedValue(new Error(`${'z'.repeat(900)}\nsecond line`));
+
+            await service().publishPending();
+
+            const alert = giveUp()!;
+            expect(alert.sql).toContain('last_error = $5');
+            expect(alert.params[4]).toHaveLength(500);
+            expect(alert.params[4]).toMatch(/^z+…$/);
+        });
+
         it('does not write the alert on the first two failures', async () => {
             for (const previous of [0, 1]) {
                 statements = [];
