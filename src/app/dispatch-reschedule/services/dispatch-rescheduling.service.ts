@@ -24,6 +24,7 @@ import {
 import { BatchExitService } from './batch-exit.service.js';
 import { DeliveryAttemptsService } from './delivery-attempts.service.js';
 import { DispatchLockService } from './dispatch-lock.service.js';
+import { keepReplacedPromise, recordPromise } from '../../../modules/dispatch/dispatch-promise-events/dispatch-promise-history.js';
 
 const WINDOW_MESSAGES: Record<RescheduleWindowProblem, string> = {
     'past-date': 'The agreed date cannot be before today.',
@@ -134,6 +135,8 @@ export class DispatchReschedulingService {
             batchMetadata = { fromBatchId: exit.batchId, batchStatusBefore: exit.batchStatusBefore, batchStatusAfter: exit.batchStatusAfter, batchVersion: exit.batchVersion };
         }
 
+        await keepReplacedPromise(manager, dispatchId);
+
         // `closed_at` stays NULL: `rescheduled` is not terminal and the trigger clears it. A pending change request
         // of the customer is resolved by this rescheduling (the comment of CustomerResponseService).
         const [updatedRows]: [{ version: number; updated_at: Date }[], number] = await manager.query(
@@ -147,6 +150,7 @@ export class DispatchReschedulingService {
             [dispatchId, DispatchStatusEnum.RESCHEDULED, slot.windowStart, slot.windowEnd, bumpVersion],
         );
         const updated = updatedRows[0];
+        await recordPromise(manager, { dispatchId, source: 'coordinator_reschedule', requestedBy: 'coordinator', actorUserId: userId, rescheduleId });
 
         await this.dispatchEvents.create({
             dispatchId,
