@@ -3,6 +3,7 @@ export { ComplaintCaseVersionStaleException } from './complaint-case-version-sta
 export { ComplaintDispatchNotDeliveredException } from './complaint-dispatch-not-delivered.exception.js';
 export { ComplaintOrderReferenceInvalidException } from './complaint-order-reference-invalid.exception.js';
 export { ComplaintReferenceNotCorrelatedException } from './complaint-reference-not-correlated.exception.js';
+export { ComplaintUpdateNotQueuedException } from './complaint-update-not-queued.exception.js';
 export { InvalidComplaintAssigneeException } from './invalid-complaint-assignee.exception.js';
 export { InvalidComplaintDateRangeException } from './invalid-complaint-date-range.exception.js';
 export { InvalidComplaintTransitionException } from './invalid-complaint-transition.exception.js';
