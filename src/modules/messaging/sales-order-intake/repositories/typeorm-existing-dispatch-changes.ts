@@ -19,6 +19,7 @@ import {
     type ChangeSource,
     type DispatchChangeOutcome,
 } from '../ports/existing-dispatch-changes.port.js';
+import { recordPromiseCancellation } from '../../../dispatch/dispatch-promise-events/dispatch-promise-history.js';
 
 /** Name of the `dispatch_statuses` row of an order proposed in a provisional batch. */
 const IN_PLANNING = 'in_planning';
@@ -166,6 +167,7 @@ export class TypeOrmExistingDispatchChanges extends ExistingDispatchChanges {
         if (plan.removeFromProposal) await this.leaveBatch(manager, snapshot, sets);
 
         await manager.query(`UPDATE dispatches SET ${sets.join(', ')} WHERE dispatch_id = $1`, [snapshot.dispatchId]);
+        await recordPromiseCancellation(manager, { dispatchId: snapshot.dispatchId, source: 'order_cancellation', occurredAt: new Date(input.cancelledAt) });
         const outboundRecordVersion = await this.statusPublication.publish(manager, {
             dispatchId: snapshot.dispatchId,
             status: 'cancelled',
