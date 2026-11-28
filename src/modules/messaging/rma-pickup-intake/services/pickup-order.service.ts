@@ -256,6 +256,7 @@ export class PickupOrderService {
      * nothing. Throws `RejectedMessageException` (`unknown_rma`) before writing when the RMA has no stop.
      */
     async cancelFromRma(data: RmaPickupCancelledData, options: TransactionOptions): Promise<RmaPickupCancelOutcome> {
+        this.assertRmaIdAllowed(data.rmaId); // a `MANUAL-…` id must never match a pickup registered by hand
         const existing = await this.findByRma(data.rmaId, options);
         if (!existing) {
             throw new RejectedMessageException(

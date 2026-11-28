@@ -76,15 +76,22 @@ describe('RmaCancelledConsumer (ST-308.3)', () => {
         expect(authorizations.recordCancellation).not.toHaveBeenCalled();
     });
 
-    it.each([
-        ['a stop the coordinator must look at', { kind: 'attention_required', dispatchId: 10, status: 'pickup_scheduled' }],
-        ['a stop that was already cancelled', { kind: 'already_cancelled', dispatchId: 10 }],
-    ])('%s: the case and CRM are not touched, nothing is announced, the version is stored', async (_name, outcome) => {
-        pickups.cancelFromRma.mockResolvedValue(outcome);
+    it('a stop the coordinator must look at: the case and CRM are not touched, nothing is announced, the version is stored', async () => {
+        pickups.cancelFromRma.mockResolvedValue({ kind: 'attention_required', dispatchId: 10, status: 'pickup_scheduled' });
 
         await handler!(envelope);
 
         expect(authorizations.recordCancellation).not.toHaveBeenCalled();
+        expect(events.emit).not.toHaveBeenCalled();
+        expect(syncStates.save).toHaveBeenCalledWith({ rmaId: RMA_ID, lastRecordVersion: 3 }, { manager: {} });
+    });
+
+    it('a stop the coordinator had already cancelled: Inventory\'s confirmation is still recorded on the case, with nothing to announce on the board', async () => {
+        pickups.cancelFromRma.mockResolvedValue({ kind: 'already_cancelled', dispatchId: 10 });
+
+        await handler!(envelope);
+
+        expect(authorizations.recordCancellation).toHaveBeenCalledWith(complaint, data, 10, { manager: {} });
         expect(events.emit).not.toHaveBeenCalled();
         expect(syncStates.save).toHaveBeenCalledWith({ rmaId: RMA_ID, lastRecordVersion: 3 }, { manager: {} });
     });

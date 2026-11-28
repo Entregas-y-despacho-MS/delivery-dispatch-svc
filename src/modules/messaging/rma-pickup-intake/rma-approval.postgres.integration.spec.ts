@@ -466,6 +466,26 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
             expect((await statusOf(complaint.complaintId)).authorization_status).toBe('approved');
         });
 
+        it('a stop the coordinator had already cancelled still gets Inventory\'s confirmation recorded on the case and sent to CRM', async () => {
+            const { complaint, rmaId, stop } = await approved();
+            await manager().query(
+                `UPDATE dispatches SET dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = 'cancelled') WHERE dispatch_id = $1`,
+                [stop.dispatch_id],
+            );
+
+            await cancel(rmaId);
+
+            expect(await statusOf(complaint.complaintId)).toEqual({ authorization_status: 'cancelled', authorization_reason_code: 'CUSTOMER_WITHDREW' });
+            expect((await outboxOf(complaint.crmCaseId)).map((u) => u.data.status)).toEqual(['authorization_approved', 'pickup_cancelled']);
+            expect(await eventTypes(stop.dispatch_id)).toEqual(['created_from_rma']);
+        });
+
+        it('a reserved MANUAL- rmaId never reaches a pickup registered by hand', async () => {
+            const error = await cancel('MANUAL-DSP-2026-00001').catch((e: unknown) => e);
+
+            expect((error as RejectedMessageException).reasonCode).toBe('reserved_rma_prefix');
+        });
+
         it('Inventory can cancel on its own an RMA that did not come from a complaint', async () => {
             const legacy = rma();
             await send(requested(legacy), 1);

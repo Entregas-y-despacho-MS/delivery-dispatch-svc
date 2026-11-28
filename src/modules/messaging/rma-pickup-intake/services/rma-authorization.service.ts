@@ -183,8 +183,8 @@ export class RmaAuthorizationService {
 
     /**
      * Records on the case that its approved RMA was cancelled, and tells CRM, in the same transaction. Only an approved case
-     * changes (a repeated cancellation, or a case already cancelled, does nothing). It is called when the stop really was
-     * cancelled, so CRM never hears about a cancellation that did not happen.
+     * changes (a repeated cancellation, or a case already cancelled, does nothing). It is called when the stop is cancelled
+     * (now, or earlier by the coordinator), so CRM never hears about a cancellation that did not happen.
      */
     async recordCancellation(complaint: AuthorizationCase, data: RmaPickupCancelledData, pickupDispatchId: number, options: TransactionOptions): Promise<void> {
         if (complaint.authorizationStatus !== 'approved') return;

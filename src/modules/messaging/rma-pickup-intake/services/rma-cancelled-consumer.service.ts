@@ -46,7 +46,8 @@ export class RmaCancelledConsumer implements OnModuleInit {
 
             const complaint = await this.authorizations.correlateCancellation(data, options);
             outcome = await this.pickups.cancelFromRma(data, options);
-            if (complaint && outcome.kind === 'cancelled') await this.authorizations.recordCancellation(complaint, data, outcome.dispatchId, options);
+            // The stop is cancelled either way (just now, or earlier by the coordinator): the case and CRM must say so.
+            if (complaint && (outcome.kind === 'cancelled' || outcome.kind === 'already_cancelled')) await this.authorizations.recordCancellation(complaint, data, outcome.dispatchId, options);
             await this.syncStates.save({ rmaId, lastRecordVersion: recordVersion }, options);
         });
 

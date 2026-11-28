@@ -76,6 +76,15 @@ describe('PickupOrderService.cancelFromRma (ST-308.3)', () => {
         expect(sqlOf(query, 'INSERT INTO')).toHaveLength(0);
     });
 
+    it('rejects the reserved MANUAL- prefix before it can match a pickup registered by hand', async () => {
+        const { query, options } = manager({ dispatch_id: 40, route_batch_id: null, status: 'pickup_scheduled', version: 2 });
+
+        const error = await service.cancelFromRma({ ...data, rmaId: 'MANUAL-DSP-2026-00001' }, options).catch((e: unknown) => e);
+
+        expect((error as RejectedMessageException).reasonCode).toBe('reserved_rma_prefix');
+        expect(query).not.toHaveBeenCalled();
+    });
+
     it('rejects an RMA that has no stop, before writing anything', async () => {
         const { query, options } = manager(null);
 
