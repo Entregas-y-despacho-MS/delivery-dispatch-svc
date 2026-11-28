@@ -8,6 +8,7 @@ const CONTRACTS = resolve(ROOT, 'contracts/messages');
 const SCHEMAS_DIR = resolve(CONTRACTS, 'schemas');
 const EXAMPLES_DIR = resolve(CONTRACTS, 'examples');
 const INVALID_EXAMPLES_DIR = resolve(EXAMPLES_DIR, 'invalid');
+const VARIANT_EXAMPLES_DIR = resolve(EXAMPLES_DIR, 'variants');
 const FIXTURES_DIR = resolve(ROOT, 'test/simulator/fixtures');
 
 const Ajv2020 = Ajv2020Module.default ?? Ajv2020Module;
@@ -130,6 +131,29 @@ const checkContracts = () => {
       }
     } catch (error) {
       errors.push(`${examplePath}: ${error.message}`);
+    }
+  }
+
+  // Variantes: otros mensajes válidos de un tópico (`<tópico>.<caso>.example.json`), para formas que el ejemplo
+  // principal no muestra.
+  const variantFiles = existsSync(VARIANT_EXAMPLES_DIR) ? jsonFiles(VARIANT_EXAMPLES_DIR, '.example.json') : [];
+  for (const file of variantFiles) {
+    const variantPath = resolve(VARIANT_EXAMPLES_DIR, file);
+    try {
+      const message = readJson(variantPath);
+      const topic = message?.type;
+      if (typeof topic !== 'string' || !schemaTopics.includes(topic) || !file.startsWith(`${topic}.`)) {
+        errors.push(`${variantPath}: el nombre debe empezar con un tópico existente igual a message.type`);
+        continue;
+      }
+
+      const validate = ajv.getSchema(readJson(resolve(SCHEMAS_DIR, `${topic}.schema.json`)).$id);
+      checked += 1;
+      if (!validate(message)) {
+        errors.push(`${variantPath}: ${describeAjvErrors(validate.errors)}`);
+      }
+    } catch (error) {
+      errors.push(`${variantPath}: ${error.message}`);
     }
   }
 
