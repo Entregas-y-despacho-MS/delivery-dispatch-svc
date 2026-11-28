@@ -11,7 +11,8 @@ function isControlCharacter(char: string): boolean {
 
 /**
  * What the outbox keeps of a failed publish attempt (`last_error`), so a message that gave up is observable without
- * reading the logs. It is the first line of the error text only: never a stack, never the message payload. Control
+ * reading the logs. It is the first line of the error text only: never a stack. The payload is never passed in (the
+ * publisher builds the text from the error of the broker), but the function cannot vouch for what an adapter writes. Control
  * characters (including NUL, which PostgreSQL cannot store) become spaces, and the text is cut to fit the column.
  */
 export function safeErrorDetail(detail: string): string {

@@ -88,6 +88,11 @@ export class DeliveryComplaintCase {
     @Column({ name: 'rma_id', type: 'varchar', length: 100, nullable: true })
     rmaId: string | null;
 
+    // ST-299.2: last recordVersion given to an update of the case for CRM. Raised only through
+    // ComplaintUpdateOutboxService (one UPDATE under the row lock); never assign it from here.
+    @Column({ name: 'outbound_record_version', type: 'int', default: 0 })
+    outboundRecordVersion: number;
+
     @Column({ name: 'created_at', type: 'timestamptz', default: () => 'NOW()' })
     createdAt: Date;
 

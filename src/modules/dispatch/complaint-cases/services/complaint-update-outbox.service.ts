@@ -23,8 +23,9 @@ export interface QueuedComplaintUpdate {
  * exists if and only if the change committed. Publishing happens later, in the outbox publisher; a broker failure never
  * blocks the operation.
  *
- * `recordVersion` is the per-complaint counter that orders the updates (it may have gaps if a change rolls back after
- * raising it; the counter rolls back with it). `caseVersion` is CRM's and only correlates.
+ * `recordVersion` is the per-complaint counter that orders the updates. It is raised in the same transaction as the change,
+ * so a rollback takes the counter back with it and the versions Dispatch assigns are consecutive (the contract still lets
+ * a consumer see gaps). `caseVersion` is CRM's and only correlates.
  */
 @Injectable()
 export class ComplaintUpdateOutboxService {

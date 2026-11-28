@@ -114,7 +114,11 @@ No hay integración con un CRM real: un simulador publica el reclamo y Despachos
 
 ## Actualizaciones del reclamo a CRM (`dispatch.delivery_complaint.updated`)
 
-Define el mensaje; **todavía no se guarda en la outbox ni se publica**. El CRM es un simulador. Productor: Despachos.
+Define el mensaje. **En el servicio (ST-299.2):** Despachos lo guarda en la outbox, en la misma transacción que el cambio, al
+iniciar la investigación y al dictaminar (`under_investigation`, `no_return_required`, `not_confirmed`,
+`authorization_pending`); el publicador lo envía después, con los reintentos de «Publicación y entrega». Los estados
+de la devolución (`authorization_approved` en adelante) los encola quien los produce con el mismo servicio, y aún no hay
+consumidor simulado. El CRM es un simulador. Productor: Despachos.
 Consumidor: CRM (simulado), que crea su suscripción y su dead-letter. Versión 1. Permisos: Despachos
 `roles/pubsub.publisher` sobre el tópico; el consumidor `roles/pubsub.subscriber` sobre su suscripción. Si el broker no
 responde se aplican los reintentos de «Publicación y entrega».
@@ -127,6 +131,15 @@ responde se aplican los reintentos de «Publicación y entrega».
   comparten la misma. Por eso la unicidad de la salida debe ser por `(crmCaseId, recordVersion)`, no por
   `(crmCaseId, caseVersion, tipo)`, que descartaría todo aviso posterior de la misma versión.
 - Cada mensaje trae el estado vigente, no una diferencia: aplicar el de mayor `recordVersion` basta.
+- **Guarda en la outbox (ST-299.2).** `outbound_messages.crm_case_id` y `record_version` repiten esos dos campos del
+  mensaje y llevan un índice único parcial `(crm_case_id, record_version)`: repetir la operación no genera una segunda
+  salida lógica. El contador vive en `delivery_complaint_cases.outbound_record_version` y se sube bajo el bloqueo de fila
+  del caso, así que dos cambios simultáneos reciben versiones consecutivas. Si el cambio se revierte, el contador y el
+  aviso se revierten con él, así que Despachos asigna versiones consecutivas; el consumidor igual no debe depender de
+  ello, porque el contrato admite saltos.
+- **Error seguro.** Si el broker no responde, `outbound_messages.last_error` guarda la primera línea del error (máx. 500
+  caracteres, sin traza ni contenido del mensaje). Agotados los reintentos el mensaje queda `failed` con alerta; el
+  reproceso manual aún no existe.
 
 ### Estados públicos
 

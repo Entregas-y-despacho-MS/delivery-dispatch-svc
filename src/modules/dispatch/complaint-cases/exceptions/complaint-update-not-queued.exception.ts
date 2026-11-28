@@ -7,7 +7,7 @@ import { InternalServerErrorException } from '@nestjs/common';
 export class ComplaintUpdateNotQueuedException extends InternalServerErrorException {
     constructor() {
         super({
-            message: 'The update of the complaint could not be queued because that version was already queued.',
+            message: 'The update of the complaint could not be queued because that message or that version of the case was already queued.',
             error: 'COMPLAINT_UPDATE_NOT_QUEUED',
         });
     }
