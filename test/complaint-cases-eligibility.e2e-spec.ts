@@ -242,7 +242,12 @@ describe('complaint cases: eligibility, investigation and security (e2e, ST-45.4
             expect(state.name).toBe('delivered');
             const types = (await db.query(`SELECT DISTINCT type FROM outbound_messages WHERE payload->'data'->>'crmCaseId' = $1 ORDER BY type`, [crmCaseId]))
                 .map((row: { type: string }) => row.type);
-            expect(types).toEqual(rma ? ['dispatch.delivery_complaint.received', RMA_TOPIC] : ['dispatch.delivery_complaint.received']);
+            // ST-299.2: every verdict also queues the update for CRM; only request_RMA adds the request to Inventory.
+            expect(types).toEqual(
+                rma
+                    ? ['dispatch.delivery_complaint.received', 'dispatch.delivery_complaint.updated', RMA_TOPIC]
+                    : ['dispatch.delivery_complaint.received', 'dispatch.delivery_complaint.updated'],
+            );
         });
     });
 
