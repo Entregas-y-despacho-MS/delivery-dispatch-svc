@@ -1,0 +1,24 @@
+{
+  "description": "No viajan evidencias ni sus enlaces.",
+  "expectedErrorPath": "/data",
+  "message": {
+    "messageId": "019aa5d0-1001-7c10-8a11-4b2c9d3e5f01",
+    "type": "dispatch.delivery_complaint.updated",
+    "schemaVersion": 1,
+    "source": "dispatch",
+    "occurredAt": "2026-11-26T14:20:03Z",
+    "data": {
+      "crmCaseId": "CRM-CASE-2026-000871",
+      "complaintId": 57,
+      "dispatchId": 482,
+      "caseVersion": 1,
+      "recordVersion": 6,
+      "status": "receipt_with_differences",
+      "changedAt": "2026-11-26T14:20:00Z",
+      "rmaId": "RMA-2026-000341",
+      "pickupDispatchId": 913,
+      "receiptId": "REC-2026-000118",
+      "evidenceUrl": "https://host/foto.jpg"
+    }
+  }
+}

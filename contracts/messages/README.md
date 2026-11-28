@@ -10,6 +10,7 @@ contracts/messages/
 ├── envelope.schema.json               # sobre común (1.3) y definiciones reutilizables ($defs)
 ├── schemas/<topico>.schema.json       # un esquema por tópico
 ├── examples/<topico>.example.json     # un mensaje válido por tópico
+├── examples/variants/<topico>.<caso>.example.json  # más mensajes válidos (opcional)
 └── examples/invalid/<topico>.<caso>.invalid.json   # mensajes inválidos a propósito (opcional)
 ```
 
@@ -85,6 +86,7 @@ Este es el catálogo de tópicos. Cada fila corresponde a `schemas/<tópico>.sch
 | `dispatch.transfer.incident_reported` | Marketplace / Compras | `reasonCode` del catálogo `incident_reasons` y `nextStep` decidido por Despacho. |
 | `dispatch.delivery_complaint.received` | CRM (simulador) | Acuse de un reclamo persistido; `correlationMessageId` es el `messageId` del reclamo. |
 | `dispatch.delivery_complaint.rejected` | CRM (simulador) | Acuse de rechazo con `rejectionCode` estable (enum cerrado). `field` solo con `schema_invalid`; `caseVersion` solo junto a `crmCaseId`. |
+| `dispatch.delivery_complaint.updated` | CRM (simulador) | Estado vigente de un reclamo: investigación, decisión, autorización, recojo y recepción. Se ordena por `recordVersion`. |
 | `dispatch.rma.authorization_requested` | Inventarios | Dictamen `request_RMA` de un reclamo (ES-45). `authorizationRequestId` es el `messageId`. Pide autorizar la devolución: no crea recojo, que nace después con `inventory.return.requested`. Versión 2 con `complaintId` y `evidenceRefs` obligatorios; la versión 1 no los admite. Sin datos personales. |
 | `dispatch.return_authorization.cancel_requested` | Inventarios | Pide cancelar un RMA aprobado. La parada no se cancela hasta `inventory.return.cancelled`. |
 | `dispatch.return_pickup.status_changed` | Inventarios | `planned`, `picked_up`, `pickup_failed`, `arrived` o `cancelled`; los dos últimos de fallo y cancelación exigen `reasonCode`. |
@@ -109,6 +111,61 @@ No hay integración con un CRM real: un simulador publica el reclamo y Despachos
   | `dispatch_reference_ambiguous` | La referencia no resuelve una sola parada. |
 
 - **Privacidad.** Ni el reclamo ni los acuses llevan datos personales, conversación comercial, credenciales ni evidencia binaria; la evidencia se consulta por referencia autorizada.
+
+## Actualizaciones del reclamo a CRM (`dispatch.delivery_complaint.updated`)
+
+Define el mensaje; **todavía no se guarda en la outbox ni se publica**. El CRM es un simulador. Productor: Despachos.
+Consumidor: CRM (simulado), que crea su suscripción y su dead-letter. Versión 1. Permisos: Despachos
+`roles/pubsub.publisher` sobre el tópico; el consumidor `roles/pubsub.subscriber` sobre su suscripción. Si el broker no
+responde se aplican los reintentos de «Publicación y entrega».
+
+### Orden e idempotencia
+
+- `recordVersion` es un contador de Despachos por reclamo (`complaintId`), creciente en cada actualización. CRM ignora
+  uno menor o igual al ya aplicado y un `messageId` ya procesado. Puede haber saltos.
+- `caseVersion` es la versión del caso en CRM que Despachos tenía aplicada. Correlaciona, **no ordena**: varios avisos
+  comparten la misma. Por eso la unicidad de la salida debe ser por `(crmCaseId, recordVersion)`, no por
+  `(crmCaseId, caseVersion, tipo)`, que descartaría todo aviso posterior de la misma versión.
+- Cada mensaje trae el estado vigente, no una diferencia: aplicar el de mayor `recordVersion` basta.
+
+### Estados públicos
+
+| `status` | Origen del cambio | Además de los campos fijos |
+|---|---|---|
+| `under_investigation` | la investigación se inició | — |
+| `no_return_required` | dictamen sin devolución | — |
+| `not_confirmed` | dictamen de reclamo no confirmado | — |
+| `authorization_pending` | dictamen `request_RMA` | — |
+| `authorization_approved` | `inventory.return.requested` v2 | `rmaId`; `pickupDispatchId` si ya existe |
+| `authorization_rejected` | `inventory.return.authorization_rejected` | `reasonCode` |
+| `pickup_planned` | el recojo quedó planificado | `rmaId`, `pickupDispatchId` |
+| `picked_up` | la devolución se retiró | `rmaId`, `pickupDispatchId` |
+| `pickup_failed` | el retiro no se pudo hacer | `rmaId`, `pickupDispatchId`, `reasonCode` |
+| `pickup_cancelled` | `inventory.return.cancelled` aplicado | `rmaId`, `pickupDispatchId`, `reasonCode` |
+| `receipt_complete` | `inventory.receipt.confirmed` con `complete` | `rmaId`, `receiptId`; `pickupDispatchId` si está correlacionado |
+| `receipt_with_differences` | … con `with_differences` | igual |
+| `receipt_rejected` | … con `rejected` | igual |
+
+`rmaId`, `pickupDispatchId` y `receiptId` no se admiten antes de la aprobación; `receiptId` solo en la recepción;
+`reasonCode` solo en los tres estados que lo exigen. Los estados internos (`received`, `assigned`) no se publican.
+
+### Campos: quién los produce y quién es su dueño
+
+| Campo | Dueño del dato | Lo pone en el mensaje |
+|---|---|---|
+| `messageId`, `type`, `schemaVersion`, `source`, `occurredAt` | Despachos | la salida de Despachos |
+| `crmCaseId` | CRM | Despachos, copiado del reclamo recibido |
+| `caseVersion` | CRM | Despachos, la última que aplicó |
+| `complaintId`, `dispatchId` | Despachos | Despachos |
+| `recordVersion` | Despachos | Despachos, al registrar cada actualización |
+| `status` | Despachos (traducción pública) | Despachos, según la tabla anterior |
+| `changedAt` | Despachos | Despachos |
+| `reasonCode` | Inventarios en rechazo y cancelación; Despachos (reparto) en el recojo fallido | Despachos |
+| `rmaId`, `receiptId` | Inventarios | Despachos, de sus mensajes correlacionados |
+| `pickupDispatchId` | Despachos | Despachos |
+
+No viajan datos personales, texto libre (causal o hallazgos del dictamen), datos comerciales, tokens, evidencia ni sus
+enlaces: `additionalProperties: false` lo impone.
 
 ## Devolución con autorización de Inventarios (RMA)
 
