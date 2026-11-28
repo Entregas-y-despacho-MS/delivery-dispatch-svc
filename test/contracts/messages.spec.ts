@@ -457,4 +457,94 @@ describe('contratos de mensajes: reglas de negocio', () => {
       expect(validate(confirm, mutated(confirm, (m) => { delete m.data.cancellationRequestId; delete m.data.authorizationRequestId; }))).toBe(true);
     });
   });
+
+  // ST-299.1: operational update of a complaint, from Dispatch to the simulated CRM.
+  describe('dispatch.delivery_complaint.updated (ST-299.1)', () => {
+    const topic = 'dispatch.delivery_complaint.updated';
+    const preRma = ['under_investigation', 'no_return_required', 'not_confirmed', 'authorization_pending', 'authorization_rejected'];
+    const pickup = ['pickup_planned', 'picked_up', 'pickup_failed', 'pickup_cancelled'];
+    const receipt = ['receipt_complete', 'receipt_with_differences', 'receipt_rejected'];
+    const withReason = ['authorization_rejected', 'pickup_failed', 'pickup_cancelled'];
+    const all = [...preRma, 'authorization_approved', ...pickup, ...receipt];
+    const fixed = ['crmCaseId', 'complaintId', 'dispatchId', 'caseVersion', 'recordVersion', 'status', 'changedAt'];
+
+    // The smallest valid message of each status.
+    const minimal = (status: string) => mutated(topic, (m) => {
+      for (const key of ['rmaId', 'pickupDispatchId', 'receiptId', 'reasonCode']) delete m.data[key];
+      m.data.status = status;
+      if (!preRma.includes(status)) m.data.rmaId = 'RMA-2026-000341';
+      if (pickup.includes(status)) m.data.pickupDispatchId = 913;
+      if (receipt.includes(status)) m.data.receiptId = 'REC-2026-000118';
+      if (withReason.includes(status)) m.data.reasonCode = 'SOME_REASON';
+    });
+    const ok = (status: string, change: (data: any) => void) => {
+      const message = minimal(status);
+      change(message.data);
+      return validate(topic, message);
+    };
+
+    it('publica exactamente los estados acordados', () => {
+      const schema = readJson(resolve(SCHEMAS_DIR, `${topic}.schema.json`));
+      expect([...schema.$defs.publicStatus.enum].sort()).toEqual([...all].sort());
+    });
+
+    it.each(all)('%s: su forma mínima es válida y exige los campos fijos', (status) => {
+      expect(validate(topic, minimal(status))).toBe(true);
+      for (const key of fixed) expect(ok(status, (d) => { delete d[key]; })).toBe(false);
+    });
+
+    it.each(all)('%s: la causal va solo y siempre en los estados que la exigen', (status) => {
+      if (withReason.includes(status)) expect(ok(status, (d) => { delete d.reasonCode; })).toBe(false);
+      else expect(ok(status, (d) => { d.reasonCode = 'SOME_REASON'; })).toBe(false);
+    });
+
+    it.each(preRma)('%s: no admite rmaId, pickupDispatchId ni receiptId', (status) => {
+      expect(ok(status, (d) => { d.rmaId = 'RMA-1'; })).toBe(false);
+      expect(ok(status, (d) => { d.pickupDispatchId = 913; })).toBe(false);
+      expect(ok(status, (d) => { d.receiptId = 'REC-1'; })).toBe(false);
+    });
+
+    it('la aprobación exige rmaId, admite el recojo si existe y no admite recepción', () => {
+      expect(ok('authorization_approved', (d) => { delete d.rmaId; })).toBe(false);
+      expect(ok('authorization_approved', (d) => { d.pickupDispatchId = 913; })).toBe(true);
+      expect(ok('authorization_approved', (d) => { d.receiptId = 'REC-1'; })).toBe(false);
+    });
+
+    it.each(pickup)('%s: exige RMA y recojo, y no admite recepción', (status) => {
+      expect(ok(status, (d) => { delete d.rmaId; })).toBe(false);
+      expect(ok(status, (d) => { delete d.pickupDispatchId; })).toBe(false);
+      expect(ok(status, (d) => { d.receiptId = 'REC-1'; })).toBe(false);
+    });
+
+    it.each(receipt)('%s: exige RMA y receiptId; el recojo va si está correlacionado', (status) => {
+      expect(ok(status, (d) => { delete d.rmaId; })).toBe(false);
+      expect(ok(status, (d) => { delete d.receiptId; })).toBe(false);
+      expect(ok(status, (d) => { d.pickupDispatchId = 913; })).toBe(true);
+    });
+
+    it.each(['contactName', 'contactPhone', 'email', 'pickupAddress', 'tracking_token', 'decisionReason', 'findings', 'evidenceUrl', 'evidenceRefs', 'amount', 'items'])(
+      'no admite el campo %s',
+      (field) => {
+        expect(ok('receipt_complete', (d) => { d[field] = 'x'; })).toBe(false);
+      },
+    );
+
+    it('rechaza estados internos, versiones no positivas y fechas con zona distinta de UTC', () => {
+      for (const status of ['received', 'assigned', 'in_investigation', 'decided', 'request_RMA']) {
+        expect(ok('under_investigation', (d) => { d.status = status; })).toBe(false);
+      }
+      expect(ok('under_investigation', (d) => { d.recordVersion = 0; })).toBe(false);
+      expect(ok('under_investigation', (d) => { d.caseVersion = 0; })).toBe(false);
+      expect(ok('under_investigation', (d) => { d.changedAt = '2026-11-22T11:30:00-04:00'; })).toBe(false);
+    });
+
+    it('las variantes muestran casos sin RMA y todas son mensajes válidos', () => {
+      const dir = resolve(EXAMPLES_DIR, 'variants');
+      const variants = readdirSync(dir).filter((file) => file.startsWith(`${topic}.`)).map((file) => readJson(resolve(dir, file)));
+      expect(variants.length).toBeGreaterThanOrEqual(2);
+      for (const message of variants) expect(validate(topic, message)).toBe(true);
+      expect(variants.some((m) => m.data.status === 'no_return_required' && m.data.rmaId === undefined)).toBe(true);
+      expect(example(topic).data.receiptId).toEqual(expect.any(String));
+    });
+  });
 });

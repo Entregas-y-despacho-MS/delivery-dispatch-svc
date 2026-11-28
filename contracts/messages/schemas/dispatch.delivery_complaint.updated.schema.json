@@ -1,0 +1,243 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://contracts.delivery-dispatch.local/messages/schemas/dispatch.delivery_complaint.updated.schema.json",
+  "title": "dispatch.delivery_complaint.updated",
+  "description": "Actualización operativa de un reclamo para CRM (simulado): investigación, decisión, autorización, recojo y recepción. Cada mensaje informa el estado vigente. No decide nada comercial. Sin datos personales, texto libre, tracking_token ni evidencia.",
+  "type": "object",
+  "allOf": [
+    {
+      "$ref": "../envelope.schema.json"
+    }
+  ],
+  "properties": {
+    "type": {
+      "const": "dispatch.delivery_complaint.updated"
+    },
+    "source": {
+      "const": "dispatch"
+    },
+    "schemaVersion": {
+      "const": 1
+    },
+    "data": {
+      "$ref": "#/$defs/data"
+    }
+  },
+  "$defs": {
+    "data": {
+      "type": "object",
+      "required": [
+        "crmCaseId",
+        "complaintId",
+        "dispatchId",
+        "caseVersion",
+        "recordVersion",
+        "status",
+        "changedAt"
+      ],
+      "properties": {
+        "crmCaseId": {
+          "description": "ID del caso en CRM.",
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "complaintId": {
+          "description": "Reclamo en Despachos.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "dispatchId": {
+          "description": "Despacho entregado sobre el que se reclamó.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "caseVersion": {
+          "description": "Última versión del caso de CRM que Despachos tenía aplicada al producirse el cambio.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "recordVersion": {
+          "description": "Contador de Despachos por reclamo, creciente en cada actualización. Es el que ordena los avisos.",
+          "$ref": "../envelope.schema.json#/$defs/recordVersion"
+        },
+        "status": {
+          "$ref": "#/$defs/publicStatus"
+        },
+        "changedAt": {
+          "description": "Cuándo ocurrió el cambio que se informa.",
+          "$ref": "../envelope.schema.json#/$defs/dateTimeUtc"
+        },
+        "reasonCode": {
+          "description": "Causal codificada; solo y siempre en `authorization_rejected`, `pickup_failed` y `pickup_cancelled`.",
+          "type": "string",
+          "pattern": "^[A-Z][A-Z0-9_]{1,39}$"
+        },
+        "rmaId": {
+          "description": "RMA de Inventarios. Desde la aprobación.",
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        },
+        "pickupDispatchId": {
+          "description": "Orden de recojo en Despachos, distinta de `dispatchId`.",
+          "type": "integer",
+          "minimum": 1
+        },
+        "receiptId": {
+          "description": "Recepción confirmada por Inventarios. Solo en los estados de recepción.",
+          "$ref": "../envelope.schema.json#/$defs/entityId"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "under_investigation",
+                  "no_return_required",
+                  "not_confirmed",
+                  "authorization_pending",
+                  "authorization_rejected"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rmaId": false,
+              "pickupDispatchId": false,
+              "receiptId": false
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "authorization_approved"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rmaId": true,
+              "receiptId": false
+            },
+            "required": [
+              "rmaId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "pickup_planned",
+                  "picked_up",
+                  "pickup_failed",
+                  "pickup_cancelled"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rmaId": true,
+              "pickupDispatchId": true,
+              "receiptId": false
+            },
+            "required": [
+              "rmaId",
+              "pickupDispatchId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "receipt_complete",
+                  "receipt_with_differences",
+                  "receipt_rejected"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rmaId": true,
+              "receiptId": true
+            },
+            "required": [
+              "rmaId",
+              "receiptId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "authorization_rejected",
+                  "pickup_failed",
+                  "pickup_cancelled"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "reasonCode": true
+            },
+            "required": [
+              "reasonCode"
+            ]
+          },
+          "else": {
+            "properties": {
+              "reasonCode": false
+            }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "publicStatus": {
+      "description": "Estado público del reclamo. No expone el estado interno de la investigación (asignación, responsable).",
+      "type": "string",
+      "enum": [
+        "under_investigation",
+        "no_return_required",
+        "not_confirmed",
+        "authorization_pending",
+        "authorization_approved",
+        "authorization_rejected",
+        "pickup_planned",
+        "picked_up",
+        "pickup_failed",
+        "pickup_cancelled",
+        "receipt_complete",
+        "receipt_with_differences",
+        "receipt_rejected"
+      ]
+    }
+  }
+}

@@ -1,0 +1,21 @@
+{
+  "description": "La causal libre del dictamen no sale de Despachos.",
+  "expectedErrorPath": "/data",
+  "message": {
+    "messageId": "019a9a40-1002-7c10-8a11-4b2c9d3e5f02",
+    "type": "dispatch.delivery_complaint.updated",
+    "schemaVersion": 1,
+    "source": "dispatch",
+    "occurredAt": "2026-11-22T15:30:02Z",
+    "data": {
+      "crmCaseId": "CRM-CASE-2026-000871",
+      "complaintId": 57,
+      "dispatchId": 482,
+      "caseVersion": 1,
+      "recordVersion": 2,
+      "status": "no_return_required",
+      "changedAt": "2026-11-22T15:30:00Z",
+      "decisionReason": "El cliente indicó otra cosa"
+    }
+  }
+}
