@@ -75,6 +75,9 @@ describe.skipIf(!PORT)('outbox against PostgreSQL', () => {
                 [messageId],
             )) as { status: string; attempts: number; waiting: boolean }[]
         )[0];
+    const lastErrorOf = async (messageId: string): Promise<string | null> =>
+        ((await dataSource.query(`SELECT last_error FROM outbound_messages WHERE message_id = $1`, [messageId])) as { last_error: string | null }[])[0]
+            .last_error;
     const makeDue = async (messageId: string) =>
         await dataSource.query(`UPDATE outbound_messages SET next_attempt_at = NOW() - interval '1 second' WHERE message_id = $1`, [
             messageId,
@@ -330,6 +333,7 @@ describe.skipIf(!PORT)('outbox against PostgreSQL', () => {
         await publisher(bus).publishPending();
 
         expect(await row(envelope.messageId)).toMatchObject({ status: 'failed', attempts: 5 });
+        expect(await lastErrorOf(envelope.messageId)).toBe('broker down'); // observable and, being failed, reprocessable
         const failed = await alertsOf(envelope.messageId, OUTBOUND_MESSAGE_FAILED_ACTION);
         expect(failed).toHaveLength(1);
         expect(failed[0].user_id).toBeNull();
@@ -344,6 +348,34 @@ describe.skipIf(!PORT)('outbox against PostgreSQL', () => {
         bus.publish.mockClear();
         await publisher(bus).publishPending();
         expect(bus.publish).not.toHaveBeenCalledWith(DEPARTED, expect.objectContaining({ messageId: envelope.messageId }));
+    });
+
+    it('stores a safe last_error on every failed attempt and keeps it as history once the message is sent (ST-299.2)', async () => {
+        const envelope = newDeparted();
+        await outbox().enqueue(envelope);
+        expect(await lastErrorOf(envelope.messageId)).toBeNull();
+        const failing = { publish: vi.fn().mockRejectedValue(new Error(`broker down\n    at secret (/app/payload.js:1:1)${'!'.repeat(900)}`)), subscribe: vi.fn() };
+
+        await failRound(failing, envelope.messageId);
+
+        expect(await row(envelope.messageId)).toMatchObject({ status: 'pending', attempts: 1 });
+        expect(await lastErrorOf(envelope.messageId)).toBe('broker down');
+
+        await makeDue(envelope.messageId);
+        await publisher(brokerThatWorks()).publishPending();
+        expect(await row(envelope.messageId)).toMatchObject({ status: 'sent' });
+        expect(await lastErrorOf(envelope.messageId)).toBe('broker down');
+    });
+
+    it('cuts a very long publish error to the column instead of failing to register it', async () => {
+        const envelope = newDeparted();
+        await outbox().enqueue(envelope);
+        const failing = { publish: vi.fn().mockRejectedValue(new Error('e'.repeat(2000))), subscribe: vi.fn() };
+
+        await failRound(failing, envelope.messageId);
+
+        expect(await row(envelope.messageId)).toMatchObject({ status: 'pending', attempts: 1 });
+        expect((await lastErrorOf(envelope.messageId))?.length).toBe(500);
     });
 
     it('lets two publishers work at the same time without publishing a message twice', async () => {

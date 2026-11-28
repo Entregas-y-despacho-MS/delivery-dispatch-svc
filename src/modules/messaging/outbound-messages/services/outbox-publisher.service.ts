@@ -9,6 +9,7 @@ import {
     OUTBOX_RETRY_DELAYS_MS,
     OutboxPublisherConfig,
 } from './outbox-publisher.config.js';
+import { safeErrorDetail } from './outbox-error-detail.js';
 
 interface ClaimedMessage {
     message_id: string;
@@ -184,7 +185,7 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
             `WITH scheduled AS (
                  UPDATE outbound_messages
                     SET attempts = $2, next_attempt_at = NOW() + make_interval(secs => $3::double precision),
-                        updated_at = NOW()
+                        last_error = $7, updated_at = NOW()
                   WHERE message_id = $1 AND status = 'pending'
               RETURNING message_id),
              alerted AS (
@@ -199,6 +200,7 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
                 OUTBOUND_MESSAGE_DELAYED_ACTION,
                 JSON.stringify({ messageId: message.message_id, type: message.type, attempts, lastError: detail }),
                 delayedAlert,
+                safeErrorDetail(detail),
             ],
         );
         if (rows.length === 0) return 'ignored';
@@ -219,7 +221,7 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
         const alerts: unknown[] = await this.dataSource.query(
             `WITH failed AS (
                  UPDATE outbound_messages
-                    SET status = 'failed', attempts = $2, updated_at = NOW()
+                    SET status = 'failed', attempts = $2, last_error = $5, updated_at = NOW()
                   WHERE message_id = $1 AND status = 'pending'
               RETURNING message_id)
              INSERT INTO audit_logs (user_id, action, detail)
@@ -230,6 +232,7 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
                 attempts,
                 OUTBOUND_MESSAGE_FAILED_ACTION,
                 JSON.stringify({ messageId: message.message_id, type: message.type, attempts, lastError: detail }),
+                safeErrorDetail(detail),
             ],
         );
         if (alerts.length === 0) return 'ignored';
