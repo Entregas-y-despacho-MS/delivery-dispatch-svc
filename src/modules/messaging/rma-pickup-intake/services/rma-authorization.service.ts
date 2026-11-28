@@ -16,7 +16,17 @@ export interface AuthorizationCase {
     authorizationRequestId: string;
     rmaId: string | null;
     authorizationStatus: RmaAuthorizationStatus | null;
+    authorizationReasonCode: string | null;
     authorizationRecordVersion: number | null;
+}
+
+/** `inventory.return.authorization_rejected` — data (contracts/messages/schemas/inventory.return.authorization_rejected.schema.json). */
+export interface RmaAuthorizationRejectedData {
+    authorizationRequestId: string;
+    decision: 'rejected';
+    decidedAt: string;
+    reasonCode: string;
+    recordVersion: number;
 }
 
 interface AuthorizationCaseRow {
@@ -27,11 +37,12 @@ interface AuthorizationCaseRow {
     authorization_request_id: string;
     rma_id: string | null;
     authorization_status: RmaAuthorizationStatus | null;
+    authorization_reason_code: string | null;
     authorization_record_version: number | null;
 }
 
 const CASE_COLUMNS = `delivery_complaint_case_id, crm_case_id, case_version, dispatch_id, authorization_request_id,
-    rma_id, authorization_status, authorization_record_version`;
+    rma_id, authorization_status, authorization_reason_code, authorization_record_version`;
 
 /**
  * ST-308.3 (ES-308) — correlates Inventory's decisions on an RMA with the complaint case that asked for it, and records the
@@ -114,6 +125,45 @@ export class RmaAuthorizationService {
         );
     }
 
+    /**
+     * Registers Inventory's rejection of an authorization request. It never creates a pickup and never touches one.
+     * - Unknown request → rejected (`unknown_authorization`); already approved or cancelled (it has an RMA) → rejected
+     *   (`authorization_already_approved`): Inventory's two decisions cannot contradict each other.
+     * - The sequence is per request (`authorization_record_version`): a version that is not newer than the stored one is
+     *   `ignored`, so a repeated or stale rejection changes nothing.
+     * - The first rejection stores the outcome and tells CRM; a newer one only refreshes the stored data, and tells CRM again
+     *   only if the reason changed (the update carries the state in force).
+     */
+    async recordRejection(data: RmaAuthorizationRejectedData, options: TransactionOptions): Promise<'recorded' | 'updated' | 'ignored'> {
+        const complaint = await this.lockByAuthorizationRequestId(data.authorizationRequestId, options);
+        if (!complaint) {
+            throw reject('unknown_authorization', '/data/authorizationRequestId', 'unknownAuthorization', `Unknown authorization request ${data.authorizationRequestId}.`);
+        }
+        if (complaint.authorizationStatus === 'approved' || complaint.authorizationStatus === 'cancelled') {
+            throw reject('authorization_already_approved', '/data/authorizationRequestId', 'alreadyApproved', 'Inventory already approved this authorization request.');
+        }
+        const alreadyRejected = complaint.authorizationStatus === 'rejected';
+        if (alreadyRejected && data.recordVersion <= (complaint.authorizationRecordVersion ?? 0)) return 'ignored';
+
+        const manager = this.manager(options);
+        await manager.query(
+            `UPDATE delivery_complaint_cases
+                SET authorization_status = 'rejected', authorization_reason_code = $2, authorization_decided_at = $3,
+                    authorization_record_version = $4
+              WHERE delivery_complaint_case_id = $1`,
+            [complaint.complaintId, data.reasonCode, data.decidedAt, data.recordVersion],
+        );
+        if (alreadyRejected && complaint.authorizationReasonCode === data.reasonCode) return 'updated';
+        await this.updates.record(
+            manager,
+            { complaintId: complaint.complaintId, crmCaseId: complaint.crmCaseId, caseVersion: complaint.caseVersion, dispatchId: complaint.dispatchId },
+            'authorization_rejected',
+            new Date(data.decidedAt),
+            { reasonCode: data.reasonCode },
+        );
+        return alreadyRejected ? 'updated' : 'recorded';
+    }
+
     async lockByAuthorizationRequestId(authorizationRequestId: string, options: TransactionOptions): Promise<AuthorizationCase | null> {
         const [row] = (await this.manager(options).query(
             `SELECT ${CASE_COLUMNS} FROM delivery_complaint_cases WHERE authorization_request_id = $1 FOR UPDATE`,
@@ -155,6 +205,7 @@ function toCase(row: AuthorizationCaseRow): AuthorizationCase {
         authorizationRequestId: row.authorization_request_id,
         rmaId: row.rma_id,
         authorizationStatus: row.authorization_status,
+        authorizationReasonCode: row.authorization_reason_code,
         authorizationRecordVersion: row.authorization_record_version,
     };
 }

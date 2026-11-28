@@ -5,6 +5,7 @@ import { RmaSyncStatePort } from './ports/rma-sync-state.port.js';
 import { TypeOrmRmaSyncStateAdapter } from './repositories/typeorm-rma-sync-state.adapter.js';
 import { ComplaintCasesModule } from '../../dispatch/complaint-cases/complaint-cases.module.js';
 import { PickupOrderService } from './services/pickup-order.service.js';
+import { RmaAuthorizationRejectedConsumer } from './services/rma-authorization-rejected-consumer.service.js';
 import { RmaAuthorizationService } from './services/rma-authorization.service.js';
 import { RmaPickupConsumer } from './services/rma-pickup-consumer.service.js';
 
@@ -21,6 +22,7 @@ import { RmaPickupConsumer } from './services/rma-pickup-consumer.service.js';
         PickupOrderService,
         RmaAuthorizationService,
         RmaPickupConsumer,
+        RmaAuthorizationRejectedConsumer,
     ],
     exports:   [PickupOrderService, RmaAuthorizationService],
 })

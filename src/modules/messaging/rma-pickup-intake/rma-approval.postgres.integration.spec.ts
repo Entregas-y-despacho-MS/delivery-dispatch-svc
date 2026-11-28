@@ -12,6 +12,7 @@ import { OutboxService } from '../outbound-messages/services/outbox.service.js';
 import { INVENTORY_RETURN_REQUESTED_TOPIC, RmaPickupConsumer } from './services/rma-pickup-consumer.service.js';
 import { PickupOrderService } from './services/pickup-order.service.js';
 import { RmaAuthorizationService } from './services/rma-authorization.service.js';
+import { INVENTORY_RETURN_AUTHORIZATION_REJECTED_TOPIC, RmaAuthorizationRejectedConsumer } from './services/rma-authorization-rejected-consumer.service.js';
 
 /**
  * ST-308.3 (approval and versioned update) against PostgreSQL with delivery-dispatch-db migration 036 or later. Skipped
@@ -37,7 +38,7 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
     let warehouseCode: string;
     let batchId: number;
     let counter = 0;
-    let handler: MessageHandler | undefined;
+    const handlers = new Map<string, MessageHandler>();
     const lastVersion = new Map<string, number>();
     const events = { emit: vi.fn() };
 
@@ -45,7 +46,7 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
     const options = () => ({ manager: manager() });
 
     const build = () => {
-        const bus = { subscribe: async (_topic: string, h: MessageHandler) => void (handler = h) };
+        const bus = { subscribe: async (topic: string, h: MessageHandler) => void handlers.set(topic, h) };
         const transaction = {
             process: async (_envelope: MessageEnvelope, _key: string, handle: (o: object) => Promise<void>) => {
                 await handle(options());
@@ -58,7 +59,10 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
         };
         const outbox = new OutboxService(dataSource, MessageValidator.fromDirectory(CONTRACTS_DIR));
         const authorizations = new RmaAuthorizationService(new ComplaintUpdateOutboxService(outbox));
-        return new RmaPickupConsumer(bus as never, transaction as never, syncStates as never, new PickupOrderService(), events as never, authorizations);
+        return [
+            new RmaPickupConsumer(bus as never, transaction as never, syncStates as never, new PickupOrderService(), events as never, authorizations),
+            new RmaAuthorizationRejectedConsumer(bus as never, transaction as never, authorizations),
+        ];
     };
 
     const rma = () => `RMA-IT-${RUN}-${++counter}`;
@@ -79,7 +83,15 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
             messageId: randomUUID(), type: INVENTORY_RETURN_REQUESTED_TOPIC, source: 'inventory', schemaVersion,
             occurredAt: '2026-11-28T14:00:00Z', data,
         };
-        return await handler!(envelope);
+        return await handlers.get(INVENTORY_RETURN_REQUESTED_TOPIC)!(envelope);
+    };
+    const reject = async (authorizationRequestId: string, extra: Record<string, unknown> = {}) => {
+        const envelope: MessageEnvelope = {
+            messageId: randomUUID(), type: INVENTORY_RETURN_AUTHORIZATION_REJECTED_TOPIC, source: 'inventory', schemaVersion: 1,
+            occurredAt: '2026-11-28T15:00:00Z',
+            data: { authorizationRequestId, decision: 'rejected', decidedAt: '2026-11-28T15:00:00Z', reasonCode: 'NO_STOCK', recordVersion: 1, ...extra },
+        };
+        return await handlers.get(INVENTORY_RETURN_AUTHORIZATION_REJECTED_TOPIC)!(envelope);
     };
 
     /** A complaint case with a request for authorization, as ES-45 leaves it after the `request_RMA` verdict. */
@@ -154,7 +166,7 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
         runner = dataSource.createQueryRunner();
         await runner.connect();
         await runner.startTransaction();
-        await build().onModuleInit();
+        for (const consumer of build()) await consumer.onModuleInit();
     });
 
     afterEach(async () => {
@@ -301,5 +313,76 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
         await send(requested(legacy), 1);
         expect(await pickupsOf(legacy)).toHaveLength(1);
         expect(await outboxOf(owner.crmCaseId)).toEqual([]);
+    });
+
+    describe('rejection by Inventory', () => {
+        it('stores the rejection on the case, tells CRM and creates no pickup', async () => {
+            const complaint = await newCase();
+
+            await reject(complaint.authorizationRequestId);
+
+            expect(await caseOf(complaint.complaintId)).toMatchObject({ rma_id: null, authorization_status: 'rejected', outbound_record_version: 1 });
+            const [row] = (await manager().query(
+                `SELECT authorization_reason_code, authorization_record_version FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`,
+                [complaint.complaintId],
+            )) as { authorization_reason_code: string; authorization_record_version: number }[];
+            expect(row).toEqual({ authorization_reason_code: 'NO_STOCK', authorization_record_version: 1 });
+            const [update, ...more] = await outboxOf(complaint.crmCaseId);
+            expect(more).toEqual([]);
+            expect(update.data).toMatchObject({ status: 'authorization_rejected', reasonCode: 'NO_STOCK', recordVersion: 1 });
+            expect(update.data).not.toHaveProperty('rmaId');
+            const [{ count }] = (await manager().query(`SELECT count(*)::int AS count FROM dispatches WHERE return_reason IS NOT NULL AND source_order_ref LIKE $1`, [`RMA-IT-${RUN}%`])) as { count: number }[];
+            expect(count).toBe(0);
+        });
+
+        it('a repeated or stale rejection changes nothing and sends nothing more', async () => {
+            const complaint = await newCase();
+            await reject(complaint.authorizationRequestId, { recordVersion: 2 });
+
+            await reject(complaint.authorizationRequestId, { recordVersion: 2, reasonCode: 'OTHER_CAUSE' });
+            await reject(complaint.authorizationRequestId, { recordVersion: 1, reasonCode: 'OLDER_CAUSE' });
+
+            const [row] = (await manager().query(`SELECT authorization_reason_code, authorization_record_version FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`, [complaint.complaintId])) as {
+                authorization_reason_code: string; authorization_record_version: number;
+            }[];
+            expect(row).toEqual({ authorization_reason_code: 'NO_STOCK', authorization_record_version: 2 });
+            expect(await outboxOf(complaint.crmCaseId)).toHaveLength(1);
+        });
+
+        it('a newer rejection with another reason updates the case and queues the state in force', async () => {
+            const complaint = await newCase();
+            await reject(complaint.authorizationRequestId);
+
+            await reject(complaint.authorizationRequestId, { recordVersion: 2, reasonCode: 'OUT_OF_WARRANTY' });
+
+            const updates = await outboxOf(complaint.crmCaseId);
+            expect(updates.map((u) => [u.record_version, u.data.reasonCode])).toEqual([[1, 'NO_STOCK'], [2, 'OUT_OF_WARRANTY']]);
+        });
+
+        it('rejects an unknown request, and a request that was already approved keeps its stop', async () => {
+            const unknown = await reject(randomUUID()).catch((e: unknown) => e);
+            expect((unknown as RejectedMessageException).reasonCode).toBe('unknown_authorization');
+
+            const complaint = await newCase();
+            const rmaId = rma();
+            await send(requested(rmaId, { authorizationRequestId: complaint.authorizationRequestId }), 2);
+
+            const contradiction = await reject(complaint.authorizationRequestId).catch((e: unknown) => e);
+
+            expect((contradiction as RejectedMessageException).reasonCode).toBe('authorization_already_approved');
+            expect(await caseOf(complaint.complaintId)).toMatchObject({ rma_id: rmaId, authorization_status: 'approved' });
+            expect(await pickupsOf(rmaId)).toHaveLength(1);
+        });
+
+        it('an approval after a rejection is rejected and creates no stop', async () => {
+            const complaint = await newCase();
+            await reject(complaint.authorizationRequestId);
+            const rmaId = rma();
+
+            const error = await send(requested(rmaId, { authorizationRequestId: complaint.authorizationRequestId }), 2).catch((e: unknown) => e);
+
+            expect((error as RejectedMessageException).reasonCode).toBe('authorization_already_rejected');
+            expect(await pickupsOf(rmaId)).toEqual([]);
+        });
     });
 });
