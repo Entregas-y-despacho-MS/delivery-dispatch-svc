@@ -9,13 +9,19 @@ import request from 'supertest';
 import { DataSource } from 'typeorm';
 import { AppModule } from '../src/app.module.js';
 import { AppConfig } from '../src/config/services/app.config.js';
+import { localDate, localInstant, operatingDayAfter } from '../src/app/planning/domain/operating-calendar.js';
+import { FakeOsrm } from '../src/app/planning/domain/plan-fixtures.helper-spec.js';
+import { loadPlanningSettings } from '../src/app/planning/domain/planning-settings.js';
+import { SettingsService } from '../src/modules/settings/services/settings.service.js';
 import { MailerPort } from '../src/plugins/mailer/mailer.port.js';
+import { OsrmPort } from '../src/plugins/osrm/osrm.port.js';
 import { recordPromise, recordRouteShifts } from '../src/modules/dispatch/dispatch-promise-events/dispatch-promise-history.js';
 import { TypeOrmExistingDispatchChanges } from '../src/modules/messaging/sales-order-intake/repositories/typeorm-existing-dispatch-changes.js';
 import { HttpExceptionFilter } from '../src/shared/filters/index.js';
 import { hashPassword } from '../src/shared/utils/crypto.util.js';
 import { createDispatchStatusPublication } from './helpers/dispatch-status-publication.js';
 import { withEventPurge } from './helpers/purge-append-only-events.js';
+import { TrackedFixtures, type TrackedDispatch } from './helpers/tracked-dispatch.fixtures.js';
 
 const TZ = 'America/La_Paz';
 
@@ -27,6 +33,8 @@ describe('Historial de promesas de entrega (e2e, ST-383.1)', () => {
     let coordinatorId: number;
     let reasonCode: string;
     let mailResult: 'sent' | 'failed' = 'sent';
+    let settings: SettingsService;
+    const mails: { template: string; context: Record<string, any> }[] = [];
     const run = Date.now().toString(36).toUpperCase();
     const ref = `PH${run}`;
     const trackingBase = Math.floor(Math.random() * 80_000) + 10_000;
@@ -97,7 +105,8 @@ describe('Historial de promesas de entrega (e2e, ST-383.1)', () => {
 
     beforeAll(async () => {
         const moduleRef: TestingModule = await Test.createTestingModule({ imports: [AppModule] })
-            .overrideProvider(MailerPort).useValue({ send: async () => ({ status: mailResult }) })
+            .overrideProvider(MailerPort).useValue({ send: async (mail: any) => { mails.push(mail); return { status: mailResult }; } })
+            .overrideProvider(OsrmPort).useValue(new FakeOsrm())
             .compile();
         app = moduleRef.createNestApplication();
         prefix = app.get(AppConfig).apiPrefix;
@@ -106,6 +115,7 @@ describe('Historial de promesas de entrega (e2e, ST-383.1)', () => {
         app.useGlobalFilters(new HttpExceptionFilter());
         await app.init();
         db = moduleRef.get(DataSource);
+        settings = moduleRef.get(SettingsService);
 
         const username = `e2e_ph_${run}`;
         const [{ user_id }] = await db.query(
@@ -281,5 +291,138 @@ describe('Historial de promesas de entrega (e2e, ST-383.1)', () => {
         expect(end.toISOString()).toBe(slot(target.date).windowEnd);
         expect(await db.query(`SELECT 1 FROM dispatch_reschedules WHERE dispatch_id = $1`, [target.dispatchId])).toEqual([]);
         expect(await history(target.dispatchId)).toHaveLength(1);
+    });
+
+    describe('reprogramación del cliente', () => {
+        const SETTINGS_UNDER_TEST: Record<string, string> = {
+            stop_service_minutes: '15', planning_margin_pct: '20', warehouse_prep_lead_minutes: '60', reschedule_code_expiry_minutes: '10',
+        };
+        const originals = new Map<string, string>();
+        let fixtures: TrackedFixtures;
+        let warehouseId = 0;
+        let d2 = '';
+        let d3 = '';
+
+        const setSetting = async (key: string, value: string) => {
+            await db.query(`UPDATE settings SET setting_value = $2, updated_at = NOW() WHERE setting_key = $1`, [key, value]);
+            await settings.refresh();
+        };
+
+        beforeAll(async () => {
+            fixtures = new TrackedFixtures(db, `${ref}C`);
+            for (const [key, value] of Object.entries(SETTINGS_UNDER_TEST)) {
+                const [row] = await db.query(`SELECT setting_value FROM settings WHERE setting_key = $1`, [key]);
+                originals.set(key, row.setting_value);
+                await setSetting(key, value);
+            }
+            const calendar = (await loadPlanningSettings(settings)).values!.calendar;
+            const today = localDate(new Date());
+            d2 = operatingDayAfter(today, 2, calendar);
+            d3 = operatingDayAfter(today, 3, calendar);
+            warehouseId = (await fixtures.warehouses())[0].id;
+        });
+
+        afterAll(async () => {
+            for (const [key, value] of originals) await setSetting(key, value);
+            await fixtures?.cleanup();
+        });
+
+        const approvalOf = async (dispatch: TrackedDispatch) =>
+            await recordPromise(db.manager, { dispatchId: dispatch.dispatchId, source: 'approval', requestedBy: 'coordinator' });
+
+        /**
+         * The customer, approved for D3, and an open batch on D2 with one stop. With `unnotified`, that stop was
+         * approved for 14:00-16:00 but its notice never arrived, so the route may give it another slot.
+         */
+        const scenario = async (options: { unnotified?: boolean } = {}) => {
+            const zoneId = await fixtures.createZone('C');
+            const batch = async (date: string) =>
+                await fixtures.createBatch({ shiftDate: date, vehicleId: await fixtures.createVehicle(), zoneId, warehouseId });
+            const ownBatch = await batch(d3);
+            const own = await fixtures.create({
+                routeBatchId: ownBatch, zoneId, warehouseId, km: 1, sequence: 1, weightKg: 10,
+                windowStart: localInstant(d3, '09:00'), windowEnd: localInstant(d3, '11:00'),
+            });
+            const destination = await batch(d2);
+            const [from, to] = options.unnotified ? ['14:00', '16:00'] : ['09:00', '11:00'];
+            const stop = await fixtures.create({
+                routeBatchId: destination, zoneId, warehouseId, km: 2, sequence: 1, weightKg: 1,
+                ...(options.unnotified && { notifiedAt: null }),
+                windowStart: localInstant(d2, from), windowEnd: localInstant(d2, to),
+            });
+            await approvalOf(stop);
+            return { own, stop };
+        };
+
+        /** Code, proof, slots and rescheduling through the public endpoints; moves to D2. */
+        const customerReschedules = async (token: string) => {
+            const http = () => request(app.getHttpServer());
+            const base = `/${prefix}/public/tracking/${token}`;
+            expect((await http().post(`${base}/verification-code`)).status).toBe(200);
+            const code = mails.filter((mail) => mail.template === 'reschedule-code').at(-1)!.context.code;
+            const { body: { proof } } = await http().post(`${base}/verification-code/verify`).send({ code }).expect(200);
+            const { body: { slots } } = await http().get(`${base}/slots`).set('X-Verification-Proof', proof).expect(200);
+            const slot = slots.find((candidate: { deliveryDate: string }) => candidate.deliveryDate === d2);
+            const res = await http().post(`${base}/reschedule`).set('X-Verification-Proof', proof).send({ slotId: slot.slotId });
+            expect(res.status).toBe(200);
+            return res.body as { windowEnd: string };
+        };
+
+        const rescheduleIdOf = async (dispatchId: number): Promise<number> =>
+            (await db.query(`SELECT dispatch_reschedule_id AS id FROM dispatch_reschedules WHERE dispatch_id = $1`, [dispatchId]))[0].id;
+
+        it('antes de vencer reemplaza la promesa, pedida por el cliente y ligada a su reprogramación', async () => {
+            const { own, stop } = await scenario();
+            await approvalOf(own);
+
+            const result = await customerReschedules(own.token);
+
+            expect(await history(own.dispatchId)).toEqual([
+                expect.objectContaining({ source: 'approval' }),
+                expect.objectContaining({
+                    source: 'customer_reschedule', requested_by: 'customer', actor_user_id: null, reconstructed: false,
+                    dispatch_reschedule_id: await rescheduleIdOf(own.dispatchId), window_end: result.windowEnd,
+                }),
+            ]);
+            expect(await measured(own.dispatchId)).toMatchObject({
+                source: 'customer_reschedule', requested_by: 'customer', window_end: result.windowEnd, replaced_after_expiry: false,
+            });
+            // The notified stop keeps its slot: no new promise for it.
+            expect(await history(stop.dispatchId)).toHaveLength(1);
+        });
+
+        it('después de vencer se sigue midiendo la promesa vencida', async () => {
+            const { own } = await scenario();
+            const expiredDay = await day(-2);
+            await db.query(
+                `INSERT INTO dispatch_promise_events (dispatch_id, event_type, source, requested_by, window_start, window_end, effective_at)
+                 VALUES ($1, 'promised', 'approval', 'coordinator', $2, $3, $2::timestamptz - INTERVAL '1 day')`,
+                [own.dispatchId, slot(expiredDay).windowStart, slot(expiredDay).windowEnd],
+            );
+
+            await customerReschedules(own.token);
+
+            expect(await history(own.dispatchId)).toEqual([
+                expect.objectContaining({ source: 'approval' }),
+                expect.objectContaining({ source: 'customer_reschedule', requested_by: 'customer' }),
+            ]);
+            expect(await measured(own.dispatchId)).toMatchObject({
+                source: 'approval', window_end: slot(expiredDay).windowEnd, promise_count: 2, replaced_after_expiry: true,
+            });
+        });
+
+        it('una parada aprobada que la reprogramación mueve de hora queda como route_shift una sola vez', async () => {
+            const { own, stop } = await scenario({ unnotified: true });
+            await approvalOf(own);
+
+            await customerReschedules(own.token);
+
+            const [{ end }] = await db.query(`SELECT scheduled_window_end AS end FROM dispatches WHERE dispatch_id = $1`, [stop.dispatchId]);
+            expect(end.toISOString()).not.toBe(localInstant(d2, '16:00').toISOString());
+            expect(await history(stop.dispatchId)).toEqual([
+                expect.objectContaining({ source: 'approval', window_end: localInstant(d2, '16:00').toISOString() }),
+                expect.objectContaining({ source: 'route_shift', requested_by: 'system', dispatch_reschedule_id: null, window_end: end.toISOString() }),
+            ]);
+        });
     });
 });
