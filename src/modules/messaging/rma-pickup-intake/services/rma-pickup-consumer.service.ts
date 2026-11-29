@@ -6,6 +6,7 @@ import { InboundMessageTransaction } from '../../../../plugins/messaging/inbound
 import { MessageBus, type MessageHandlingResult } from '../../../../plugins/messaging/message-bus.port.js';
 import type { RmaPickupRequestedData } from '../domain/rma-pickup-message.types.js';
 import { RmaSyncStatePort } from '../ports/rma-sync-state.port.js';
+import { DISPATCH_CHANGE_REQUIRES_ATTENTION } from '../../sales-order-intake/services/dispatch-change-events.service.js';
 import { PickupOrderService, type RmaPickupOutcome } from './pickup-order.service.js';
 import { RmaAuthorizationService } from './rma-authorization.service.js';
 
@@ -62,8 +63,22 @@ export class RmaPickupConsumer implements OnModuleInit {
         if (applied.kind === 'created') this.emitStatus(applied.dispatchId, applied.status, applied.status, 0);
         else if (applied.kind === 'updated' && applied.previousStatus !== applied.status) {
             this.emitStatus(applied.dispatchId, applied.status, applied.previousStatus, applied.version);
+        } else if (applied.kind === 'attention_required') {
+            // The stop is already planned or on its way: the coordinators must hear about the change on the web.
+            this.emitAttention(applied.dispatchId, data.updatedAt);
         }
         return result;
+    }
+
+    private emitAttention(dispatchId: number, receivedAt: string): void {
+        try {
+            this.events.emit(DISPATCH_CHANGE_REQUIRES_ATTENTION, { dispatchId, source: 'inventory', changeType: 'order_changed', receivedAt });
+        } catch (error) {
+            // The alert is already committed; a failing listener must not turn the message into a retry.
+            this.logger.error(
+                `A listener of ${DISPATCH_CHANGE_REQUIRES_ATTENTION} failed for dispatch ${dispatchId}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+        }
     }
 
     private emitStatus(dispatchId: number, status: string, previousStatus: string, version: number): void {

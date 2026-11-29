@@ -155,9 +155,43 @@ describe('RmaPickupConsumer', () => {
             );
         });
 
+        it('an update of a stop already planned or on its way tells the coordinators on the web, after the commit, and stores the version', async () => {
+            syncStates.find.mockResolvedValue({ rmaId: RMA_ID, lastRecordVersion: 1 });
+            authorizations.correlateApproval.mockResolvedValue(complaint);
+            pickups.applyFromRma.mockResolvedValue({ kind: 'attention_required', dispatchId: 10, status: 'assigned' });
+
+            await send({ ...v2, recordVersion: 2 }, undefined, 2);
+
+            expect(events.emit).toHaveBeenCalledTimes(1);
+            expect(events.emit).toHaveBeenCalledWith('dispatch.change_requires_attention', {
+                dispatchId: 10, source: 'inventory', changeType: 'order_changed', receivedAt: requested.updatedAt,
+            });
+            expect(syncStates.save).toHaveBeenCalledWith({ rmaId: RMA_ID, lastRecordVersion: 2 }, { manager: {} });
+            expect(authorizations.recordApproval).toHaveBeenCalled(); // correlation is unaffected: only the stop is left as it is
+        });
+
+        it('a failing listener of the alert does not turn the committed message into a retry', async () => {
+            syncStates.find.mockResolvedValue({ rmaId: RMA_ID, lastRecordVersion: 1 });
+            pickups.applyFromRma.mockResolvedValue({ kind: 'attention_required', dispatchId: 10, status: 'assigned' });
+            events.emit.mockImplementation(() => {
+                throw new Error('socket down');
+            });
+
+            await expect(send({ ...v2, recordVersion: 2 }, undefined, 2)).resolves.toBe('receipt-committed');
+        });
+
+        it('a rejected message sends no alert', async () => {
+            authorizations.correlateApproval.mockRejectedValue(
+                new RejectedMessageException([{ path: '/data/rmaId', keyword: 'ambiguousCorrelation', message: 'Ambiguous.' }], 'ambiguous_correlation'),
+            );
+
+            await expect(send(v2, undefined, 2)).rejects.toBeInstanceOf(RejectedMessageException);
+
+            expect(events.emit).not.toHaveBeenCalled();
+        });
+
         it.each([
             ['an update that keeps the status', { kind: 'updated', dispatchId: 10, status: 'pickup_scheduled', previousStatus: 'pickup_scheduled', version: 0 }],
-            ['a stop the coordinator must look at', { kind: 'attention_required', dispatchId: 10, status: 'pickup_scheduled' }],
             ['a cancelled stop', { kind: 'ignored_cancelled', dispatchId: 10, status: 'cancelled' }],
         ])('%s emits no status change, but the version is still stored', async (_name, outcome) => {
             syncStates.find.mockResolvedValue({ rmaId: RMA_ID, lastRecordVersion: 1 });

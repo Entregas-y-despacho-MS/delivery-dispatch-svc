@@ -6,6 +6,7 @@ import { InboundMessageTransaction } from '../../../../plugins/messaging/inbound
 import { MessageBus, type MessageHandlingResult } from '../../../../plugins/messaging/message-bus.port.js';
 import type { RmaPickupCancelledData } from '../domain/rma-pickup-message.types.js';
 import { RmaSyncStatePort } from '../ports/rma-sync-state.port.js';
+import { DISPATCH_CHANGE_REQUIRES_ATTENTION } from '../../sales-order-intake/services/dispatch-change-events.service.js';
 import { PickupOrderService, type RmaPickupCancelOutcome } from './pickup-order.service.js';
 import { RmaAuthorizationService } from './rma-authorization.service.js';
 
@@ -62,7 +63,20 @@ export class RmaCancelledConsumer implements OnModuleInit {
 
         this.logger.debug(`Cancellation of RMA ${rmaId} v${recordVersion}: ${outcome.kind} on dispatch ${outcome.dispatchId}.`);
         if (outcome.kind === 'cancelled') this.emitCancelled(outcome.dispatchId, outcome.previousStatus, outcome.version);
+        // Inventory cancelled a stop that is already planned or on its way: the coordinators must hear about it on the web.
+        else if (outcome.kind === 'attention_required') this.emitAttention(outcome.dispatchId, data.cancelledAt);
         return result;
+    }
+
+    private emitAttention(dispatchId: number, receivedAt: string): void {
+        try {
+            this.events.emit(DISPATCH_CHANGE_REQUIRES_ATTENTION, { dispatchId, source: 'inventory', changeType: 'order_cancelled', receivedAt });
+        } catch (error) {
+            // The alert is already committed; a failing listener must not turn the message into a retry.
+            this.logger.error(
+                `A listener of ${DISPATCH_CHANGE_REQUIRES_ATTENTION} failed for dispatch ${dispatchId}: ${error instanceof Error ? error.message : String(error)}`,
+            );
+        }
     }
 
     private emitCancelled(dispatchId: number, previousStatus: string, version: number): void {

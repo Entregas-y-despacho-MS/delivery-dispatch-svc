@@ -76,14 +76,26 @@ describe('RmaCancelledConsumer (ST-308.3)', () => {
         expect(authorizations.recordCancellation).not.toHaveBeenCalled();
     });
 
-    it('a stop the coordinator must look at: the case and CRM are not touched, nothing is announced, the version is stored', async () => {
-        pickups.cancelFromRma.mockResolvedValue({ kind: 'attention_required', dispatchId: 10, status: 'pickup_scheduled' });
+    it('a stop the coordinator must look at: the case and CRM are not touched, the coordinators are alerted on the web, the version is stored', async () => {
+        pickups.cancelFromRma.mockResolvedValue({ kind: 'attention_required', dispatchId: 10, status: 'assigned' });
 
         await handler!(envelope);
 
         expect(authorizations.recordCancellation).not.toHaveBeenCalled();
-        expect(events.emit).not.toHaveBeenCalled();
+        expect(events.emit).toHaveBeenCalledTimes(1);
+        expect(events.emit).toHaveBeenCalledWith('dispatch.change_requires_attention', {
+            dispatchId: 10, source: 'inventory', changeType: 'order_cancelled', receivedAt: data.cancelledAt,
+        });
         expect(syncStates.save).toHaveBeenCalledWith({ rmaId: RMA_ID, lastRecordVersion: 3 }, { manager: {} });
+    });
+
+    it('a failing listener of the alert does not turn the committed message into a retry', async () => {
+        pickups.cancelFromRma.mockResolvedValue({ kind: 'attention_required', dispatchId: 10, status: 'assigned' });
+        events.emit.mockImplementation(() => {
+            throw new Error('socket down');
+        });
+
+        await expect(handler!(envelope)).resolves.toBe('receipt-committed');
     });
 
     it('a stop the coordinator had already cancelled: Inventory\'s confirmation is still recorded on the case, with nothing to announce on the board', async () => {
