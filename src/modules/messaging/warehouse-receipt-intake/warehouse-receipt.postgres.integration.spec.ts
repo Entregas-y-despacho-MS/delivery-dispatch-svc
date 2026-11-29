@@ -1,9 +1,14 @@
-import { randomBytes } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
+import { resolve } from 'node:path';
 import { DataSource, type EntityManager, type QueryRunner } from 'typeorm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { OrderDispatchEventEntity } from '../../audit/order-dispatch-events/entities/order-dispatch-event.entity.js';
 import { OrderDispatchEventsService } from '../../audit/order-dispatch-events/services/order-dispatch-events.service.js';
 import { createDispatchStatusPublication } from '../../../../test/helpers/dispatch-status-publication.js';
+import { MessageValidator } from '../../../plugins/messaging/envelope/message-validator.js';
+import { ComplaintReturnUpdatesService } from '../../dispatch/complaint-cases/services/complaint-return-updates.service.js';
+import { ComplaintUpdateOutboxService } from '../../dispatch/complaint-cases/services/complaint-update-outbox.service.js';
+import { OutboxService } from '../outbound-messages/services/outbox.service.js';
 import { ProcurementPickupRepository } from '../procurement-pickup-intake/repositories/procurement-pickup.repository.js';
 import { toReceiptData } from './domain/warehouse-receipt-message.types.js';
 import { WarehouseReceiptIntakeService } from './services/warehouse-receipt-intake.service.js';
@@ -52,9 +57,13 @@ describe.skipIf(!PORT)('Warehouse receipt result publication against PostgreSQL 
             },
         };
         const batchClosing = { closeIfComplete: vi.fn() };
+        // ST-299.3: the real service that tells CRM how the return advances, over the real outbox.
+        const complaintUpdates = new ComplaintReturnUpdatesService(
+            new ComplaintUpdateOutboxService(new OutboxService(dataSource, MessageValidator.fromDirectory(resolve(process.cwd(), 'contracts/messages')))),
+        );
         return new WarehouseReceiptIntakeService(
             dispatchEvents as never, dispatchIncidents as never, createDispatchStatusPublication(dataSource), batchClosing as never,
-            new OrderDispatchEventsService(undefined as never),
+            new OrderDispatchEventsService(undefined as never), complaintUpdates,
         );
     };
 
@@ -191,6 +200,98 @@ describe.skipIf(!PORT)('Warehouse receipt result publication against PostgreSQL 
         expect(await outboxOf('salesOrderId', complete.orderId)).toHaveLength(0);
         const status = await one<{ status: string }>(`SELECT s.name AS status FROM dispatches d JOIN dispatch_statuses s USING (dispatch_status_id) WHERE d.dispatch_id = $1`, [complete.id]);
         expect(status.status).toBe('returned_to_warehouse');
+    });
+
+    describe('update for CRM (ST-299.3)', () => {
+        /** The approved case of an RMA, as ST-308.3 leaves it; the pickup itself serves as the claimed dispatch (only its existence matters). */
+        const newCase = async (rmaId: string, pickupId: number) => {
+            const [user] = (await manager().query(
+                `INSERT INTO users (role_id, full_name, username, password_hash)
+                 VALUES ((SELECT role_id FROM roles WHERE name = 'coordinator'), 'IT coordinator', $1, 'not-a-real-hash') RETURNING user_id`,
+                [`rc-${RUN}-${++counter}`],
+            )) as { user_id: number }[];
+            const crmCaseId = `CRM-IT-${RUN}-${counter}`;
+            const [created] = (await manager().query(
+                `INSERT INTO delivery_complaint_cases (
+                    message_id, source, crm_case_id, case_version, dispatch_id, reason_code, affected_items, opened_at,
+                    investigation_status, assigned_user_id, assigned_at, investigation_started_at, verdict, decision_reason,
+                    decided_by_user_id, decided_at, authorization_request_id, rma_id, authorization_status, authorization_decided_at
+                 ) VALUES ($1, 'crm', $2, 3, $3, 'DAMAGED_ITEM', '[{"itemCode":"SKU-1","quantity":1}]'::jsonb, NOW(),
+                    'decided', $4, NOW(), NOW(), 'request_RMA', 'confirmed damage', $4, NOW(), $5, $6, 'approved', NOW())
+                 RETURNING delivery_complaint_case_id`,
+                [randomUUID(), crmCaseId, pickupId, user.user_id, randomUUID(), rmaId],
+            )) as { delivery_complaint_case_id: number }[];
+            return { complaintId: created.delivery_complaint_case_id, crmCaseId };
+        };
+        const updatesOf = async (crmCaseId: string) =>
+            (await manager().query(
+                `SELECT record_version, payload->'data' AS data FROM outbound_messages
+                  WHERE type = 'dispatch.delivery_complaint.updated' AND crm_case_id = $1 ORDER BY record_version`,
+                [crmCaseId],
+            )) as { record_version: number; data: Record<string, unknown> }[];
+
+        it.each([
+            ['complete', 'receipt_complete'],
+            ['with_differences', 'receipt_with_differences'],
+            ['rejected', 'receipt_rejected'],
+        ] as const)('a %s receipt of the RMA of a complaint queues %s with the RMA, the receipt and the pickup', async (result, status) => {
+            const pickup = await createPickup('warehouse_return_pickup');
+            const fx = await newCase(pickup.orderId, pickup.id);
+            const data = message(pickup.orderId, 'rma', result);
+
+            await intake().apply(data, { manager: manager() });
+
+            const [update, ...more] = await updatesOf(fx.crmCaseId);
+            expect(more).toEqual([]);
+            expect(update.data).toMatchObject({
+                crmCaseId: fx.crmCaseId, status, rmaId: pickup.orderId, receiptId: data.receiptId, pickupDispatchId: pickup.id,
+                caseVersion: 3, recordVersion: 1, changedAt: '2026-11-08T12:00:00.000Z',
+            });
+            expect(update.data).not.toHaveProperty('reasonCode');
+            expect(JSON.stringify(update.data)).not.toContain('SKU-LAP-14'); // no inventory payload leaves
+        });
+
+        it('a resent receipt, or a correction, queues nothing more', async () => {
+            const pickup = await createPickup('warehouse_return_pickup');
+            const fx = await newCase(pickup.orderId, pickup.id);
+            const data = message(pickup.orderId, 'rma', 'with_differences');
+            const service = intake();
+
+            await service.apply(data, { manager: manager() });
+            await service.apply(data, { manager: manager() });
+            await service.apply({ ...data, recordVersion: 2, result: 'complete' }, { manager: manager() });
+
+            expect((await updatesOf(fx.crmCaseId)).map((u) => u.data['status'])).toEqual(['receipt_with_differences']);
+        });
+
+        it('tells CRM nothing when the RMA does not come from a complaint, nor for a purchase order, nor for an orphan receipt', async () => {
+            const lonely = await createPickup('warehouse_return_pickup');
+            await intake().apply(message(lonely.orderId, 'rma', 'complete'), { manager: manager() });
+            const supplier = await createPickup('supplier_pickup');
+            await newCase(supplier.orderId, supplier.id);
+            await intake().apply(message(supplier.orderId, 'purchase_order', 'complete'), { manager: manager() });
+            const orphan = await createPickup('warehouse_return_pickup');
+            const orphanCase = await newCase(orphan.orderId, orphan.id);
+            await manager().query(
+                `UPDATE dispatches SET dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = 'in_transit') WHERE dispatch_id = $1`,
+                [orphan.id],
+            );
+            const result = await intake().apply(message(orphan.orderId, 'rma', 'complete'), { manager: manager() });
+
+            expect(result).toMatchObject({ status: 'orphan' });
+            expect(await manager().query(`SELECT 1 FROM outbound_messages WHERE type = 'dispatch.delivery_complaint.updated' AND payload->'data'->>'pickupDispatchId' = $1`, [String(lonely.id)])).toHaveLength(0);
+            expect(await updatesOf(orphanCase.crmCaseId)).toEqual([]);
+        });
+
+        it('numbers the receipt after what the case already told CRM', async () => {
+            const pickup = await createPickup('warehouse_return_pickup');
+            const fx = await newCase(pickup.orderId, pickup.id);
+            await manager().query(`UPDATE delivery_complaint_cases SET outbound_record_version = 5 WHERE delivery_complaint_case_id = $1`, [fx.complaintId]);
+
+            await intake().apply(message(pickup.orderId, 'rma', 'complete'), { manager: manager() });
+
+            expect((await updatesOf(fx.crmCaseId)).map((u) => u.record_version)).toEqual([6]);
+        });
     });
 
     it('a resent receipt (same recordVersion) changes nothing and queues nothing more', async () => {
