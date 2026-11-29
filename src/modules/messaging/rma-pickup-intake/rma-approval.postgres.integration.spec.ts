@@ -500,17 +500,48 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
             expect(await outboxOf(complaint.crmCaseId)).toHaveLength(2);
         });
 
-        it('a stop already in a route batch is not cancelled: the case and CRM keep what is true, the coordinator is alerted', async () => {
+        it('a stop on the street is left as it is and the coordinator is alerted, but Inventory cancelled the RMA: the case ends cancelled and CRM hears it', async () => {
             const { complaint, rmaId, stop } = await approved();
             await manager().query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = $2`, [batchId, stop.dispatch_id]);
 
             await cancel(rmaId);
 
             expect((await pickupsOf(rmaId))[0].status).toBe('pickup_scheduled');
-            expect((await statusOf(complaint.complaintId)).authorization_status).toBe('approved');
-            expect(await outboxOf(complaint.crmCaseId)).toHaveLength(1);
+            expect((await statusOf(complaint.complaintId)).authorization_status).toBe('cancelled');
+            expect((await outboxOf(complaint.crmCaseId)).map((u) => u.data.status)).toEqual(['authorization_approved', 'pickup_cancelled']);
             expect(await eventTypes(stop.dispatch_id)).toEqual(['created_from_rma', 'change_requires_attention']);
             expect(lastVersion.get(rmaId)).toBe(2);
+        });
+
+        it('after that the coordinator is no longer blocked: the case is not an approved RMA, so a stop that can still be cancelled by hand can be', async () => {
+            const { complaint, rmaId, stop } = await approved();
+            await manager().query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = $2`, [batchId, stop.dispatch_id]);
+            await cancel(rmaId);
+            await manager().query(`UPDATE dispatches SET route_batch_id = NULL WHERE dispatch_id = $1`, [stop.dispatch_id]);
+
+            const direct = (cancellations as unknown as { apply: (...args: unknown[]) => Promise<{ result: { status: string } }> })
+                .apply(manager(), stop.dispatch_id, { reason: 'The coordinator closes it.' }, complaint.userId, 'warehouse_return_pickup', new Date());
+
+            await expect(direct).resolves.toMatchObject({ result: { status: 'cancelled' } });
+        });
+
+        it('a version that takes back what the last alert asked for is told, so the next one asking for it again is not taken for a repeat', async () => {
+            const complaint = await newCase();
+            const rmaId = rma();
+            const auth = { authorizationRequestId: complaint.authorizationRequestId };
+            await send(requested(rmaId, auth), 2);
+            const [created] = await pickupsOf(rmaId);
+            await manager().query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = $2`, [batchId, created.dispatch_id]);
+            const other = { ...auth, pickupAddress: { line: 'Calle Nueva 5', location: INSIDE } };
+
+            await send(requested(rmaId, { ...other, recordVersion: 2 }), 2); // asks for B: alert
+            await send(requested(rmaId, { ...auth, recordVersion: 3 }), 2); // back to A (what the stop has): takes it back, alert
+            await send(requested(rmaId, { ...other, recordVersion: 4 }), 2); // B again: not a repeat of v2
+
+            const alerts = (await manager().query(
+                `SELECT metadata FROM dispatch_events WHERE dispatch_id = $1 AND event_type = 'change_requires_attention' ORDER BY dispatch_event_id`, [created.dispatch_id],
+            )) as { metadata: { changedBlocks: string[]; withdrawn?: boolean } }[];
+            expect(alerts.map((a) => [a.metadata.changedBlocks, a.metadata.withdrawn ?? false])).toEqual([[['address'], false], [[], true], [['address'], false]]);
         });
 
         it('rejects an RMA without a stop, and an authorizationRequestId that is not the case\'s', async () => {

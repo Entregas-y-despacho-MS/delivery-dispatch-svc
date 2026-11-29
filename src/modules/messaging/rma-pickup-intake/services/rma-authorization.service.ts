@@ -190,8 +190,9 @@ export class RmaAuthorizationService {
 
     /**
      * Records on the case that its approved RMA was cancelled, and tells CRM, in the same transaction. Only an approved case
-     * changes (a repeated cancellation, or a case already cancelled, does nothing). It is called when the stop is cancelled
-     * (now, or earlier by the coordinator), so CRM never hears about a cancellation that did not happen.
+     * changes (a repeated cancellation, or a case already cancelled, does nothing). Inventory is the one that cancels the RMA, so it
+     * is recorded whatever the stop is doing: cancelled now, cancelled earlier by the coordinator, or on the street and left to the
+     * coordinator (alerted). CRM hears `pickup_cancelled`, the closest state of its contract to «the return will not happen».
      */
     async recordCancellation(complaint: AuthorizationCase, data: RmaPickupCancelledData, pickupDispatchId: number, options: TransactionOptions): Promise<void> {
         // `cancel_pending` (Despachos asked for it) and `approved` (Inventory cancels on its own) both end here; the request, if any, stays.

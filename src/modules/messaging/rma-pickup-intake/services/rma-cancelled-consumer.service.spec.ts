@@ -76,12 +76,12 @@ describe('RmaCancelledConsumer (ST-308.3)', () => {
         expect(authorizations.recordCancellation).not.toHaveBeenCalled();
     });
 
-    it('a stop the coordinator must look at: the case and CRM are not touched, the coordinators are alerted on the web, the version is stored', async () => {
+    it('a stop the coordinator must look at: Inventory still cancelled the RMA, so the case ends cancelled; the stop is left and the coordinators are alerted on the web', async () => {
         pickups.cancelFromRma.mockResolvedValue({ kind: 'attention_required', dispatchId: 10, status: 'assigned' });
 
         await handler!(envelope);
 
-        expect(authorizations.recordCancellation).not.toHaveBeenCalled();
+        expect(authorizations.recordCancellation).toHaveBeenCalledWith(complaint, data, 10, { manager: {} });
         expect(events.emit).toHaveBeenCalledTimes(1);
         expect(events.emit).toHaveBeenCalledWith('dispatch.change_requires_attention', {
             dispatchId: 10, source: 'inventory', changeType: 'order_cancelled', receivedAt: data.cancelledAt,

@@ -24,7 +24,9 @@ export const PICKUP_ORDER_DISPATCH_TYPE = 'warehouse_return_pickup';
  * Error dictionary: VALIDATION_FAILED 400, PICKUP_DATE_IN_PAST 400, INVALID_PICKUP_DATE_RANGE 400, INVALID_TOKEN 401,
  * INSUFFICIENT_PERMISSIONS 403, DISPATCH_NOT_FOUND 404, PICKUP_ORDER_NOT_FOUND 404 (internal: the order vanished between
  * the commit and the read of the response), DISPATCH_CANCEL_NOT_ALLOWED 409,
- * DISPATCH_TYPE_NOT_SUPPORTED 409, DISPATCH_CHANGED_CONCURRENTLY 409, WAREHOUSE_NOT_AVAILABLE 422
+ * DISPATCH_TYPE_NOT_SUPPORTED 409, DISPATCH_CHANGED_CONCURRENTLY 409, WAREHOUSE_NOT_AVAILABLE 422,
+ * RMA_CANCELLATION_REQUIRES_INVENTORY 409 (PATCH :id/cancel of an RMA approved by Inventory: ask with POST :id/cancel-request),
+ * RMA_CANCELLATION_NOT_REQUESTABLE 409 (POST :id/cancel-request of a pickup order that is not the one of an approved RMA of a complaint)
  */
 @ApiTags('Pickup orders')
 @ApiBearerAuth('access-token')

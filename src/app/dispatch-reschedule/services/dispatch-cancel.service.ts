@@ -9,6 +9,7 @@ import { DispatchStatusPublicationService } from '../../../modules/dispatch/disp
 import { ReturnPickupPublicationService } from '../../../modules/dispatch/return-pickup-publication/return-pickup-publication.service.js';
 import { DispatchStatusEnum } from '../../../shared/enums/dispatch-status.enum.js';
 import { RouteBatchStatusEnum } from '../../../shared/enums/route-batch-status.enum.js';
+import { assertPlausibleIncidentTime } from '../../dispatch-incidents/domain/incident-report.js';
 import { DISPATCH_STATUS_CHANGED_EVENT, type DispatchStatusChangedEvent } from '../../dispatch-status/dispatch-status-changed.event.js';
 import { RouteBatchClosingService } from '../../route-batch-closing/services/route-batch-closing.service.js';
 import { CancelDispatchResultDto } from '../dto/cancel-dispatch-result.dto.js';
@@ -236,7 +237,8 @@ export class DispatchCancelService {
      * It tells Inventory the pickup is `cancelled` (`status_changed`) in the same transaction. A dispatch that is not a return pickup
      * is refused (409 `DISPATCH_TYPE_NOT_SUPPORTED`).
      */
-    async cancelByInventory(manager: EntityManager, dispatchId: number, input: InventoryCancellationInput): Promise<InventoryCancelOutcome> {
+    async cancelByInventory(manager: EntityManager, dispatchId: number, rawInput: InventoryCancellationInput): Promise<InventoryCancelOutcome> {
+        const input = { ...rawInput, occurredAt: plausibleOrNow(rawInput.occurredAt) };
         const { dispatch, batch } = await this.locks.lock(manager, dispatchId);
         if (dispatch.type !== RETURN_PICKUP_TYPE) throw new DispatchTypeNotSupportedException(dispatch.type, RETURN_PICKUP_TYPE);
         if (dispatch.status === DispatchStatusEnum.CANCELLED) return { kind: 'already_cancelled', dispatchId };
@@ -304,6 +306,20 @@ export class DispatchCancelService {
 }
 
 const RETURN_PICKUP_TYPE = 'warehouse_return_pickup';
+
+/**
+ * The `cancelledAt` of Inventory is the instant of its own clock: it closes the dispatch and goes into the message to Inventory, so
+ * one that is in the future or more than 30 days old (the window of the other external timestamps) is replaced by now instead of
+ * being stored as the closing time. The message itself is never rejected for it.
+ */
+export function plausibleOrNow(instant: Date, now: Date = new Date()): Date {
+    try {
+        assertPlausibleIncidentTime(instant, now);
+        return instant;
+    } catch {
+        return now;
+    }
+}
 
 /** States of a return pickup that Inventory's confirmation cancels on its own (the ones before any route is on the street). */
 const INVENTORY_CANCELLABLE_PICKUP_STATUSES: readonly string[] = [

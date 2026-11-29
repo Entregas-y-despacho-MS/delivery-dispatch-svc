@@ -107,6 +107,31 @@ describe('DispatchCancelService.cancelByInventory (ST-308.4)', () => {
         expect(updated(query)).toHaveLength(0);
     });
 
+    it.each([
+        ['in the future', new Date(Date.now() + 5 * 3600_000)],
+        ['more than 30 days old', new Date(Date.now() - 45 * 24 * 3600_000)],
+    ])('a cancelledAt %s is replaced by now: it closes the dispatch and stamps the message to Inventory', async (_name, instant) => {
+        const { service, manager, query, returnPickups, dispatchEvents } = build({ status: 'pickup_scheduled' });
+        const before = Date.now();
+
+        await service.cancelByInventory(manager, 5, { ...input, occurredAt: instant });
+
+        const closedAt = updated(query)[0][1]![2] as Date;
+        expect(closedAt.getTime()).toBeGreaterThanOrEqual(before);
+        expect(closedAt.getTime()).toBeLessThanOrEqual(Date.now());
+        expect(returnPickups.publishStatus).toHaveBeenCalledWith(manager, expect.objectContaining({ changedAt: closedAt }));
+        expect(dispatchEvents.create).toHaveBeenCalledWith(expect.objectContaining({ occurredAt: closedAt }), expect.anything());
+    });
+
+    it('a plausible cancelledAt (the one of Inventory) is kept as it came', async () => {
+        const { service, manager, query } = build({ status: 'pickup_scheduled' });
+        const instant = new Date(Date.now() - 3600_000);
+
+        await service.cancelByInventory(manager, 5, { ...input, occurredAt: instant });
+
+        expect(updated(query)[0][1]![2]).toEqual(instant);
+    });
+
     it('closes the dispatch with the instant of the message and tells Inventory in the same transaction, before the UPDATE', async () => {
         const { service, manager, query, returnPickups } = build({ status: 'pickup_scheduled' });
         const order: string[] = [];

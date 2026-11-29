@@ -17,7 +17,8 @@ export const INVENTORY_RETURN_CANCELLED_TOPIC = 'inventory.return.cancelled';
  * asking for a cancellation (ST-308.4) changes nothing by itself.
  * It shares the version sequence of `inventory.return.requested` (`rma_sync_states`), so a cancellation that is not newer than
  * the last version of the RMA changes nothing, and a later `requested` never reopens the stop. The stop is cancelled only if
- * it is still the coordinator's to plan; otherwise the coordinator is alerted and the case and CRM keep what is true.
+ * it has not left yet; otherwise it is left as it is and the coordinator is alerted. In both cases the case ends `cancelled`
+ * and CRM is told, because the RMA is cancelled by Inventory either way.
  */
 @Injectable()
 export class RmaCancelledConsumer implements OnModuleInit {
@@ -47,8 +48,10 @@ export class RmaCancelledConsumer implements OnModuleInit {
 
             const complaint = await this.authorizations.correlateCancellation(data, options);
             outcome = await this.pickups.cancelFromRma(data, options);
-            // The stop is cancelled either way (just now, or earlier by the coordinator): the case and CRM must say so.
-            if (complaint && (outcome.kind === 'cancelled' || outcome.kind === 'already_cancelled')) await this.authorizations.recordCancellation(complaint, data, outcome.dispatchId, options);
+            // Inventory cancelled the RMA, whatever the stop is doing: the case must end `cancelled` and CRM hear it, or the case would
+            // stay `approved` / `cancel_pending` for good and the coordinator could not cancel the pickup by hand (the PATCH refuses it
+            // for an approved RMA). A stop that is on the street is not touched: the coordinator is alerted and decides.
+            if (complaint) await this.authorizations.recordCancellation(complaint, data, outcome.dispatchId, options);
             await this.syncStates.save({ rmaId, lastRecordVersion: recordVersion }, options);
         });
 

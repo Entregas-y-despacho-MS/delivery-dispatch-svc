@@ -43,6 +43,7 @@ interface RmaPickupRow {
  * - `attention_required`: the stop is already in a route batch or past `address_review`/`pickup_scheduled`, so it was not touched;
  *   a `change_requires_attention` event and an audit log tell the coordinator;
  *   The event keeps what the version asks for, block by block (`changes`, with the value the stop has and the new one).
+ *   A version that takes back what the last alert asked for is also an `attention_required`, with empty `changes` and `withdrawn`.
  * - `unchanged`: the stop is in that situation but the version asks for nothing new (nothing differs, or it asks for exactly what the
  *   last alert already told): no alert, only the version advances.
  * - `ignored_cancelled`: the stop was cancelled, and a later version does not reopen it.
@@ -166,11 +167,15 @@ export class PickupOrderService {
             // What the version asks for is kept in the alert, or it would be lost (the version is stored as applied and resending it does
             // nothing). A version that changes nothing is not worth an alert.
             const changes = await this.changesOf(existing.dispatch_id, data, options);
-            // Nothing to alert when it asks for nothing, or for exactly what the coordinator was already told.
-            if (Object.keys(changes).length === 0 || sameChanges(changes, await this.lastAlertedChanges(existing.dispatch_id, options))) {
+            const lastAlerted = await this.lastAlertedChanges(existing.dispatch_id, options);
+            const withdraws = Object.keys(changes).length === 0 && lastAlerted !== null && Object.keys(lastAlerted as object).length > 0;
+            // Nothing to alert when it asks for nothing, or for exactly what the coordinator was already told. The exception is a
+            // version that takes back what the last alert asked for (it asks for nothing now): that one is told, so the next
+            // version that asks for the same thing again is not mistaken for a repeat.
+            if (!withdraws && (Object.keys(changes).length === 0 || sameChanges(changes, lastAlerted))) {
                 return { kind: 'unchanged', dispatchId: existing.dispatch_id, status: existing.status };
             }
-            await this.alertCoordinator(existing, { rmaId: data.rmaId, recordVersion: data.recordVersion, changeType: 'rma_changed', receivedAt: data.updatedAt, action: 'rma_pickup_update_requires_coordinator', changes }, options);
+            await this.alertCoordinator(existing, { rmaId: data.rmaId, recordVersion: data.recordVersion, changeType: 'rma_changed', receivedAt: data.updatedAt, action: 'rma_pickup_update_requires_coordinator', changes, withdrawn: withdraws }, options);
             return { kind: 'attention_required', dispatchId: existing.dispatch_id, status: existing.status };
         }
         return await this.updateFromRma(existing, data, options);
@@ -332,7 +337,7 @@ export class PickupOrderService {
     /** The coordinator has to decide: records the event the dispatch board reads and an audit log, and changes nothing else. */
     private async alertCoordinator(
         existing: Pick<RmaPickupRow, 'dispatch_id' | 'status'>,
-        change: { rmaId: string; recordVersion: number; changeType: 'rma_changed' | 'rma_cancelled'; receivedAt: string; action: string; changes?: RmaChanges },
+        change: { rmaId: string; recordVersion: number; changeType: 'rma_changed' | 'rma_cancelled'; receivedAt: string; action: string; changes?: RmaChanges; withdrawn?: boolean },
         options: TransactionOptions,
     ): Promise<void> {
         const manager = this.manager(options);
@@ -349,6 +354,7 @@ export class PickupOrderService {
                     receivedAt: change.receivedAt,
                     status: existing.status,
                     ...(change.changes && { changedBlocks: Object.keys(change.changes), changes: change.changes }),
+                    ...(change.withdrawn && { withdrawn: true }),
                 }),
             ],
         );

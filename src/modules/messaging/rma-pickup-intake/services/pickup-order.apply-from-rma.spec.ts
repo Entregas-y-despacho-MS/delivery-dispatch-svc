@@ -193,6 +193,26 @@ describe('PickupOrderService.applyFromRma (ST-308.3)', () => {
             expect(sqlOf(query, 'INSERT INTO')).toHaveLength(0);
         });
 
+        it('a version that takes back what the last alert asked for is told (empty changes, withdrawn), not swallowed as «unchanged»', async () => {
+            const lastAlert = { address: { from: { line: 'Av. Antigua 1' }, to: { line: 'Calle Nueva 5' } } };
+            const { query, options } = manager(inBatch, { current: stopNow, currentPackages: [], lastAlert });
+
+            const outcome = await service.applyFromRma(sameAsStop, options);
+
+            expect(outcome).toEqual({ kind: 'attention_required', dispatchId: 40, status: 'assigned' });
+            const metadata = JSON.parse(sqlOf(query, 'INSERT INTO dispatch_events')[0][1]![1] as string);
+            expect(metadata).toMatchObject({ changedBlocks: [], changes: {}, withdrawn: true });
+        });
+
+        it('a version that asks for nothing when no alert was ever raised, or the last one was already a withdrawal, stays silent', async () => {
+            for (const lastAlert of [undefined, {}]) {
+                const { query, options } = manager(inBatch, { current: stopNow, currentPackages: [], lastAlert });
+
+                expect(await service.applyFromRma(sameAsStop, options)).toMatchObject({ kind: 'unchanged' });
+                expect(sqlOf(query, 'INSERT INTO')).toHaveLength(0);
+            }
+        });
+
         it('a version that asks for something else than the last alert is alerted again', async () => {
             const lastAlert = { address: { from: { line: 'Av. Antigua 1' }, to: { line: 'Calle Vieja 9' } } };
             const { query, options } = manager(inBatch, { current: stopNow, currentPackages: [], lastAlert });

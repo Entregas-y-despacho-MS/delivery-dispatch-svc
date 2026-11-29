@@ -58,7 +58,7 @@ export class ReportReturnPickupExceptionDto {
     @Type(() => ReturnPickupExceptionItemDto)
     items!: ReturnPickupExceptionItemDto[];
 
-    @ApiPropertyOptional({ type: [String], format: 'uuid', maxItems: 20, description: 'UUID v7 of photos or signatures already uploaded for this dispatch. Inventory receives only these opaque references, never the files' })
+    @ApiPropertyOptional({ type: [String], format: 'uuid', maxItems: 20, uniqueItems: true, description: 'UUID v7 of photos or signatures already uploaded for this dispatch, without repeats (a repeat is a 400). Inventory receives only these opaque references, never the files' })
     @IsOptional()
     @IsArray()
     @ArrayMaxSize(20)
