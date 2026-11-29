@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { DispatchCancelService } from '../../../../app/dispatch-reschedule/services/dispatch-cancel.service.js';
 import { RejectedMessageException } from '../../../../plugins/messaging/exceptions/rejected-message.exception.js';
 import type { TransactionOptions } from '../../../../plugins/messaging/inbound-message-transaction.port.js';
 import type { ManualPickupCreated, ManualPickupInput } from '../domain/manual-pickup.types.js';
@@ -60,6 +61,8 @@ export type RmaPickupOutcome =
  */
 @Injectable()
 export class PickupOrderService {
+    constructor(private readonly cancellations: DispatchCancelService) {}
+
     /**
      * Throws `RejectedMessageException` before writing anything: `reserved_rma_prefix` when the `rmaId` starts with
      * `MANUAL-` (reserved for the pickups the coordinator registers by hand, whose origin is derived from that prefix,
@@ -257,47 +260,38 @@ export class PickupOrderService {
      */
     async cancelFromRma(data: RmaPickupCancelledData, options: TransactionOptions): Promise<RmaPickupCancelOutcome> {
         this.assertRmaIdAllowed(data.rmaId); // a `MANUAL-…` id must never match a pickup registered by hand
-        const existing = await this.findByRma(data.rmaId, options);
-        if (!existing) {
+        // Read without locking: `cancelByInventory` takes the locks in the order everyone uses (the batch, then the dispatch).
+        const [row] = (await this.manager(options).query(
+            `SELECT d.dispatch_id FROM dispatches d JOIN dispatch_types t ON t.dispatch_type_id = d.dispatch_type_id
+              WHERE t.name = 'warehouse_return_pickup' AND d.source_order_ref = $1
+              ORDER BY d.dispatch_id LIMIT 1`,
+            [data.rmaId],
+        )) as { dispatch_id: number }[];
+        if (!row) {
             throw new RejectedMessageException(
                 [{ path: '/data/rmaId', keyword: 'unknownRma', message: `RMA ${data.rmaId} has no pickup.` }],
                 'unknown_rma',
             );
         }
-        if (existing.status === 'cancelled') return { kind: 'already_cancelled', dispatchId: existing.dispatch_id };
-        if (existing.route_batch_id !== null || !EDITABLE_RMA_STATUSES.has(existing.status)) {
-            await this.alertCoordinator(existing, { rmaId: data.rmaId, recordVersion: data.recordVersion, changeType: 'rma_cancelled', receivedAt: data.cancelledAt, action: 'rma_pickup_cancel_requires_coordinator' }, options);
-            return { kind: 'attention_required', dispatchId: existing.dispatch_id, status: existing.status };
+        const outcome = await this.cancellations.cancelByInventory(this.manager(options), row.dispatch_id, {
+            reasonCode: data.reasonCode,
+            occurredAt: new Date(data.cancelledAt),
+            recordVersion: data.recordVersion,
+            cancellationRequestId: data.cancellationRequestId ?? null,
+        });
+        if (outcome.kind === 'attention_required') {
+            await this.alertCoordinator(
+                { dispatch_id: outcome.dispatchId, status: outcome.status },
+                { rmaId: data.rmaId, recordVersion: data.recordVersion, changeType: 'rma_cancelled', receivedAt: data.cancelledAt, action: 'rma_pickup_cancel_requires_coordinator' },
+                options,
+            );
         }
-        const manager = this.manager(options);
-        await manager.query(
-            `UPDATE dispatches
-                SET dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = 'cancelled'), updated_at = NOW()
-              WHERE dispatch_id = $1`,
-            [existing.dispatch_id],
-        );
-        await manager.query(
-            `INSERT INTO dispatch_events (dispatch_id, event_type, actor_type, metadata)
-             VALUES ($1, 'cancelled_from_rma', 'system', $2::jsonb)`,
-            [
-                existing.dispatch_id,
-                JSON.stringify({
-                    source: 'inventory',
-                    rmaId: data.rmaId,
-                    recordVersion: data.recordVersion,
-                    reasonCode: data.reasonCode,
-                    cancelledAt: data.cancelledAt,
-                    cancellationRequestId: data.cancellationRequestId ?? null,
-                    previousStatus: existing.status,
-                }),
-            ],
-        );
-        return { kind: 'cancelled', dispatchId: existing.dispatch_id, previousStatus: existing.status, version: existing.version };
+        return outcome;
     }
 
     /** The coordinator has to decide: records the event the dispatch board reads and an audit log, and changes nothing else. */
     private async alertCoordinator(
-        existing: RmaPickupRow,
+        existing: Pick<RmaPickupRow, 'dispatch_id' | 'status'>,
         change: { rmaId: string; recordVersion: number; changeType: 'rma_changed' | 'rma_cancelled'; receivedAt: string; action: string },
         options: TransactionOptions,
     ): Promise<void> {

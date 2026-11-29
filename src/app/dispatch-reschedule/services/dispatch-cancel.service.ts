@@ -6,6 +6,7 @@ import { DispatchEventsService } from '../../../modules/dispatch/dispatch-events
 import { OrderDispatchEventsService } from '../../../modules/audit/order-dispatch-events/services/order-dispatch-events.service.js';
 import { ORDER_DISPATCH_ACTIONS } from '../../../modules/audit/order-dispatch-events/domain/order-dispatch-event-actions.js';
 import { DispatchStatusPublicationService } from '../../../modules/dispatch/dispatch-status-publication/dispatch-status-publication.service.js';
+import { ReturnPickupPublicationService } from '../../../modules/dispatch/return-pickup-publication/return-pickup-publication.service.js';
 import { DispatchStatusEnum } from '../../../shared/enums/dispatch-status.enum.js';
 import { RouteBatchStatusEnum } from '../../../shared/enums/route-batch-status.enum.js';
 import { DISPATCH_STATUS_CHANGED_EVENT, type DispatchStatusChangedEvent } from '../../dispatch-status/dispatch-status-changed.event.js';
@@ -13,13 +14,15 @@ import { RouteBatchClosingService } from '../../route-batch-closing/services/rou
 import { CancelDispatchResultDto } from '../dto/cancel-dispatch-result.dto.js';
 import type { CancelDispatchDto } from '../dto/cancel-dispatch.dto.js';
 import { cancellableStatusesOf, isCancellableByCoordinator, leavesBatchWhenCancelled } from '../domain/reschedulable-status.js';
-import { DispatchCancelNotAllowedException, DispatchTypeNotSupportedException } from '../exceptions/index.js';
+import { DispatchCancelNotAllowedException, DispatchTypeNotSupportedException, RmaCancellationRequiresInventoryException } from '../exceptions/index.js';
 import { BatchExitService, type BatchExitResult } from './batch-exit.service.js';
 import { DispatchLockService } from './dispatch-lock.service.js';
 import { recordPromiseCancellation } from '../../../modules/dispatch/dispatch-promise-events/dispatch-promise-history.js';
 
 /** Reason published to the ERP when the coordinator cancels (the cancellations that come from Marketplace carry `ORDER-CANCELLED`). */
 export const COORDINATOR_CANCELLED_REASON_CODE = 'COORD-CANCELLED';
+/** The same cause in the shape of the Inventory contracts (`^[A-Z][A-Z0-9_]{1,39}$`: no hyphen). */
+export const COORDINATOR_CANCEL_REQUEST_REASON_CODE = 'COORD_CANCELLED';
 
 export interface CancelDispatchOptions {
     /** Dispatch type of the calling endpoint; defaults to `delivery`. */
@@ -82,6 +85,7 @@ export class DispatchCancelService {
         private readonly batchExit: BatchExitService,
         private readonly events: EventEmitter2,
         private readonly orderEvents: OrderDispatchEventsService,
+        private readonly returnPickups: ReturnPickupPublicationService,
     ) {}
 
     /**
@@ -102,6 +106,8 @@ export class DispatchCancelService {
     }
 
     private async apply(manager: EntityManager, dispatchId: number, dto: CancelDispatchDto, userId: number, type: string, now: Date): Promise<Applied> {
+        // The complaint case comes first in the lock order (ST-299.3), so it is checked before the batch and the dispatch are locked.
+        if (type === RETURN_PICKUP_TYPE) await this.assertNotAnApprovedRma(manager, dispatchId);
         const { dispatch, batch } = await this.locks.lock(manager, dispatchId);
         if (dispatch.type !== type) throw new DispatchTypeNotSupportedException(dispatch.type, type);
         if (!isCancellableByCoordinator(dispatch.status, type)) {
@@ -114,6 +120,13 @@ export class DispatchCancelService {
                 actorUserId: userId,
                 reason: dto.reason,
                 metadata: { cause: 'coordinator_cancelled', reasonCode: COORDINATOR_CANCELLED_REASON_CODE },
+            });
+        }
+
+        // A return pickup's cancellation goes to Inventory in its own topic (ST-308.4); the generic one stays for deliveries.
+        if (type === RETURN_PICKUP_TYPE) {
+            await this.returnPickups.publishStatus(manager, {
+                pickupDispatchId: dispatchId, status: 'cancelled', changedAt: now, reasonCode: COORDINATOR_CANCEL_REQUEST_REASON_CODE,
             });
         }
 
@@ -193,4 +206,123 @@ export class DispatchCancelService {
             },
         };
     }
+
+    /**
+     * An RMA that Inventory approved for a complaint is not the coordinator's to cancel: Inventory decides (ST-308.4). The case is read
+     * `FOR SHARE`, so an approval or a cancellation request cannot slip in between this check and the cancellation.
+     */
+    private async assertNotAnApprovedRma(manager: EntityManager, dispatchId: number): Promise<void> {
+        const rows: unknown[] = await manager.query(
+            `SELECT 1
+               FROM delivery_complaint_cases c
+               JOIN dispatches d ON d.source_order_ref = c.rma_id
+              WHERE d.dispatch_id = $1 AND c.authorization_status IN ('approved', 'cancel_pending')
+                FOR SHARE OF c`,
+            [dispatchId],
+        );
+        if (rows.length > 0) throw new RmaCancellationRequiresInventoryException();
+    }
+
+    /**
+     * Cancels the return pickup of an RMA because **Inventory confirmed the cancellation** (`inventory.return.cancelled`, ST-308.4),
+     * inside the transaction of the consumer, which already holds the complaint case (case first, then batch, then dispatch: the
+     * order everything else uses). It is not an action of the coordinator, so it has no actor, no 409 and no list of allowed states
+     * of its own: Inventory already decided, so Despachos cancels everything that has not left yet and alerts for what has.
+     * - `pickup_scheduled`, `address_review` and `in_planning`, and `assigned` in a batch that has not left yet, are cancelled; the
+     *   ones that are in a batch leave it first (`BatchExitService`, which empties and cancels a provisional batch).
+     * - `assigned` in a batch already on the street, `in_transit`, `picked_up_in_transit` and the finished ones are **not** touched:
+     *   `attention_required` (the caller alerts the coordinator).
+     * - Already `cancelled`: `already_cancelled`, nothing is written.
+     * It tells Inventory the pickup is `cancelled` (`status_changed`) in the same transaction. A dispatch that is not a return pickup
+     * is refused (409 `DISPATCH_TYPE_NOT_SUPPORTED`).
+     */
+    async cancelByInventory(manager: EntityManager, dispatchId: number, input: InventoryCancellationInput): Promise<InventoryCancelOutcome> {
+        const { dispatch, batch } = await this.locks.lock(manager, dispatchId);
+        if (dispatch.type !== RETURN_PICKUP_TYPE) throw new DispatchTypeNotSupportedException(dispatch.type, RETURN_PICKUP_TYPE);
+        if (dispatch.status === DispatchStatusEnum.CANCELLED) return { kind: 'already_cancelled', dispatchId };
+
+        // A stop leaves its batch only while the batch has not left yet; one in a route that is on the street is not touched, whatever its
+        // status (the driver may be on his way to it).
+        const leavesBatch = batch !== null && NOT_STARTED_BATCH_STATUSES.includes(batch.status)
+            && (leavesBatchWhenCancelled(dispatch.status) || dispatch.status === DispatchStatusEnum.ASSIGNED);
+        const cancellable = INVENTORY_CANCELLABLE_PICKUP_STATUSES.includes(dispatch.status) || (dispatch.status === DispatchStatusEnum.ASSIGNED && leavesBatch);
+        if (!cancellable || (batch !== null && !leavesBatch)) return { kind: 'attention_required', dispatchId, status: dispatch.status };
+
+        const exit = batch !== null
+            ? await this.batchExit.leave(manager, batch, dispatchId, {
+                actorUserId: null,
+                reason: 'Inventory confirmed the cancellation of the RMA',
+                metadata: { cause: 'inventory_cancelled', reasonCode: input.reasonCode },
+            })
+            : null;
+
+        await this.returnPickups.publishStatus(manager, {
+            pickupDispatchId: dispatchId, status: 'cancelled', changedAt: input.occurredAt, reasonCode: input.reasonCode,
+        });
+
+        const [updatedRows]: [{ version: number; updated_at: Date }[], number] = await manager.query(
+            `UPDATE dispatches
+                SET dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = $2),
+                    closed_at = $3::timestamptz, updated_at = NOW()
+              WHERE dispatch_id = $1
+              RETURNING version, updated_at`,
+            [dispatchId, DispatchStatusEnum.CANCELLED, input.occurredAt],
+        );
+
+        await this.dispatchEvents.create({
+            dispatchId,
+            eventType: 'cancelled_from_rma',
+            detail: `${dispatch.status} -> ${DispatchStatusEnum.CANCELLED}`,
+            actorType: 'system',
+            reason: 'Inventory confirmed the cancellation of the RMA',
+            metadata: {
+                source: 'inventory',
+                previousStatus: dispatch.status,
+                status: DispatchStatusEnum.CANCELLED,
+                version: updatedRows[0].version,
+                reasonCode: input.reasonCode,
+                recordVersion: input.recordVersion,
+                cancelledAt: input.occurredAt.toISOString(),
+                cancellationRequestId: input.cancellationRequestId ?? null,
+                routeBatchId: null,
+                ...(exit && { fromBatchId: exit.batchId, batchStatusBefore: exit.batchStatusBefore, batchStatusAfter: exit.batchStatusAfter, batchVersion: exit.batchVersion }),
+            },
+            occurredAt: input.occurredAt,
+        }, { manager });
+        await this.orderEvents.recordForDispatch(dispatchId, {
+            action: ORDER_DISPATCH_ACTIONS.CANCELLED,
+            // The dispatch already left its batch (route_batch_id is NULL now): the history keeps the one it left.
+            routeBatchId: batch?.id ?? null,
+            previousStatus: dispatch.status,
+            newStatus: DispatchStatusEnum.CANCELLED,
+            detail: { reasonCode: input.reasonCode, source: 'inventory' },
+            occurredAt: input.occurredAt,
+        }, { manager });
+
+        return { kind: 'cancelled', dispatchId, previousStatus: dispatch.status, version: updatedRows[0].version };
+    }
 }
+
+const RETURN_PICKUP_TYPE = 'warehouse_return_pickup';
+
+/** States of a return pickup that Inventory's confirmation cancels on its own (the ones before any route is on the street). */
+const INVENTORY_CANCELLABLE_PICKUP_STATUSES: readonly string[] = [
+    DispatchStatusEnum.PICKUP_SCHEDULED,
+    DispatchStatusEnum.ADDRESS_REVIEW,
+    DispatchStatusEnum.IN_PLANNING,
+];
+
+export interface InventoryCancellationInput {
+    /** `reasonCode` of `inventory.return.cancelled`. */
+    reasonCode: string;
+    /** `cancelledAt` of the message. */
+    occurredAt: Date;
+    /** `recordVersion` of the message (the RMA's sequence), kept in the audit event. */
+    recordVersion: number;
+    cancellationRequestId?: string | null;
+}
+
+export type InventoryCancelOutcome =
+    | { kind: 'cancelled'; dispatchId: number; previousStatus: string; version: number }
+    | { kind: 'attention_required'; dispatchId: number; status: string }
+    | { kind: 'already_cancelled'; dispatchId: number };

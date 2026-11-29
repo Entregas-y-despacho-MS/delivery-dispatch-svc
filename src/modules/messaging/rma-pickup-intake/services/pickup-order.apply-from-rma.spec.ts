@@ -41,7 +41,7 @@ const sqlOf = (query: ReturnType<typeof manager>['query'], fragment: string) =>
     query.mock.calls.filter(([sql]) => String(sql).includes(fragment));
 
 describe('PickupOrderService.applyFromRma (ST-308.3)', () => {
-    const service = new PickupOrderService();
+    const service = new PickupOrderService(undefined as never);
 
     it('creates the stop the first time the RMA arrives', async () => {
         const { query, options } = manager(null);

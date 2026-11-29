@@ -626,4 +626,43 @@ describe('Órdenes de recojo (e2e, ST-81.2)', () => {
             expect(res.status).toBe(200);
         });
     });
+
+    // ---------------------------------------------------------------------------------------------------------
+    describe('POST /pickup-orders/:id/cancel-request (ST-308.4)', () => {
+        const ask = (id: number | string, body: object = { reason: 'El cliente desistió de la devolución' }, role = 'coordinator') =>
+            request(app.getHttpServer()).post(url(`/${id}/cancel-request`)).set(auth(role)).send(body);
+
+        it('sin token → 401; admin, supervisor y repartidor → 403', async () => {
+            const id = await insert({ status: 'pickup_scheduled', origin: 'rma' });
+            expect((await request(app.getHttpServer()).post(url(`/${id}/cancel-request`)).send({ reason: 'x' })).status).toBe(401);
+            for (const role of ['admin', 'supervisor', 'driver']) {
+                expect((await ask(id, { reason: 'x' }, role)).status, role).toBe(403);
+            }
+        });
+
+        it('un recojo registrado a mano no tiene RMA aprobado: 409 RMA_CANCELLATION_NOT_REQUESTABLE y no cambia nada', async () => {
+            const id = await insert({ status: 'pickup_scheduled' });
+
+            const res = await ask(id);
+
+            expect(res.status, JSON.stringify(res.body)).toBe(409);
+            expect(res.body.error).toBe('RMA_CANCELLATION_NOT_REQUESTABLE');
+            expect((await dispatchRow(id)).status).toBe('pickup_scheduled');
+        });
+
+        it('un RMA sin reclamo tampoco se pide a Inventarios: 409, y el recojo se cancela directo con PATCH', async () => {
+            const id = await insert({ status: 'pickup_scheduled', origin: 'rma' });
+
+            expect((await ask(id)).body.error).toBe('RMA_CANCELLATION_NOT_REQUESTABLE');
+            expect((await cancel(id)).status).toBe(200);
+        });
+
+        it('sin causal → 400; id inexistente → 404; id no numérico → 400', async () => {
+            const id = await insert({ status: 'pickup_scheduled', origin: 'rma' });
+
+            expect((await ask(id, { reason: '   ' })).status).toBe(400);
+            expect((await ask(2147483000)).status).toBe(404);
+            expect((await ask('abc')).status).toBe(400);
+        });
+    });
 });

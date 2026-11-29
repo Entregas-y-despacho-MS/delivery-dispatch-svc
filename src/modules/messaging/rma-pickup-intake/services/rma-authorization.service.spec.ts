@@ -132,6 +132,7 @@ describe('RmaAuthorizationService.recordApproval (ST-308.3)', () => {
         authorizationStatus: null,
         authorizationReasonCode: null,
         authorizationRecordVersion: null,
+        cancellationRequestId: null,
         ...overrides,
     });
 

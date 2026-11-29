@@ -5,7 +5,7 @@ import { ComplaintUpdateOutboxService } from '../../../dispatch/complaint-cases/
 import type { RmaPickupCancelledData, RmaPickupRequestedData } from '../domain/rma-pickup-message.types.js';
 
 /** Outcome Inventory reported for an authorization request, as stored in `delivery_complaint_cases.authorization_status`. */
-export type RmaAuthorizationStatus = 'approved' | 'rejected' | 'cancelled';
+export type RmaAuthorizationStatus = 'approved' | 'cancel_pending' | 'rejected' | 'cancelled';
 
 /** The complaint case an authorization request belongs to, read with its row locked (`FOR UPDATE`). */
 export interface AuthorizationCase {
@@ -18,6 +18,8 @@ export interface AuthorizationCase {
     authorizationStatus: RmaAuthorizationStatus | null;
     authorizationReasonCode: string | null;
     authorizationRecordVersion: number | null;
+    /** The cancellation Despachos asked Inventory for (ST-308.4); `null` when none was asked. */
+    cancellationRequestId: string | null;
 }
 
 /** `inventory.return.authorization_rejected` — data (contracts/messages/schemas/inventory.return.authorization_rejected.schema.json). */
@@ -39,10 +41,11 @@ interface AuthorizationCaseRow {
     authorization_status: RmaAuthorizationStatus | null;
     authorization_reason_code: string | null;
     authorization_record_version: number | null;
+    cancellation_request_id: string | null;
 }
 
 const CASE_COLUMNS = `delivery_complaint_case_id, crm_case_id, case_version, dispatch_id, authorization_request_id,
-    rma_id, authorization_status, authorization_reason_code, authorization_record_version`;
+    rma_id, authorization_status, authorization_reason_code, authorization_record_version, cancellation_request_id`;
 
 /**
  * ST-308.3 (ES-308) — correlates Inventory's decisions on an RMA with the complaint case that asked for it, and records the
@@ -172,6 +175,10 @@ export class RmaAuthorizationService {
      */
     async correlateCancellation(data: RmaPickupCancelledData, options: TransactionOptions): Promise<AuthorizationCase | null> {
         const linked = await this.lockByRmaId(data.rmaId, options);
+        // The confirmation of a cancellation Despachos asked for answers that request: it must be the case's one.
+        if (data.cancellationRequestId !== undefined && linked?.cancellationRequestId !== data.cancellationRequestId) {
+            throw reject('ambiguous_correlation', '/data/cancellationRequestId', 'ambiguousCorrelation', 'The cancellation request does not belong to this RMA.');
+        }
         if (data.authorizationRequestId === undefined || linked?.authorizationRequestId === data.authorizationRequestId) return linked;
 
         const named = await this.lockByAuthorizationRequestId(data.authorizationRequestId, options);
@@ -187,7 +194,8 @@ export class RmaAuthorizationService {
      * (now, or earlier by the coordinator), so CRM never hears about a cancellation that did not happen.
      */
     async recordCancellation(complaint: AuthorizationCase, data: RmaPickupCancelledData, pickupDispatchId: number, options: TransactionOptions): Promise<void> {
-        if (complaint.authorizationStatus !== 'approved') return;
+        // `cancel_pending` (Despachos asked for it) and `approved` (Inventory cancels on its own) both end here; the request, if any, stays.
+        if (complaint.authorizationStatus !== 'approved' && complaint.authorizationStatus !== 'cancel_pending') return;
         const manager = this.manager(options);
         await manager.query(
             `UPDATE delivery_complaint_cases
@@ -256,6 +264,7 @@ function toCase(row: AuthorizationCaseRow): AuthorizationCase {
         authorizationStatus: row.authorization_status,
         authorizationReasonCode: row.authorization_reason_code,
         authorizationRecordVersion: row.authorization_record_version,
+        cancellationRequestId: row.cancellation_request_id,
     };
 }
 

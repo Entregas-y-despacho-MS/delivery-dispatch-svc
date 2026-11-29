@@ -3,8 +3,18 @@ import { resolve } from 'node:path';
 import { DataSource, type EntityManager, type QueryRunner } from 'typeorm';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { TrackedFixtures } from '../../../../test/helpers/tracked-dispatch.fixtures.js';
+import { RouteBatchClosingService } from '../../../app/route-batch-closing/services/route-batch-closing.service.js';
+import { BatchExitService } from '../../../app/dispatch-reschedule/services/batch-exit.service.js';
+import { DispatchCancelService } from '../../../app/dispatch-reschedule/services/dispatch-cancel.service.js';
+import { DispatchLockService } from '../../../app/dispatch-reschedule/services/dispatch-lock.service.js';
+import { PickupCancellationRequestService } from '../../../app/pickup-orders/pickup-cancellation-request.service.js';
+import { OrderDispatchEventEntity } from '../../audit/order-dispatch-events/entities/order-dispatch-event.entity.js';
+import { OrderDispatchEventsService } from '../../audit/order-dispatch-events/services/order-dispatch-events.service.js';
+import { ReturnPickupPublicationService } from '../../dispatch/return-pickup-publication/return-pickup-publication.service.js';
+import { RouteManifestService } from '../../dispatch/route-manifests/services/route-manifest.service.js';
 import { MessageValidator } from '../../../plugins/messaging/envelope/message-validator.js';
 import type { MessageEnvelope } from '../../../plugins/messaging/envelope/message-envelope.js';
+import { generateMessageId } from '../../../plugins/messaging/envelope/uuid-v7.js';
 import type { MessageHandler } from '../../../plugins/messaging/message-bus.port.js';
 import { RejectedMessageException } from '../../../plugins/messaging/exceptions/rejected-message.exception.js';
 import { ComplaintUpdateOutboxService } from '../../dispatch/complaint-cases/services/complaint-update-outbox.service.js';
@@ -39,6 +49,8 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
     let warehouseCode: string;
     let batchId: number;
     let counter = 0;
+    let requests: PickupCancellationRequestService;
+    let cancellations: DispatchCancelService;
     const handlers = new Map<string, MessageHandler>();
     const lastVersion = new Map<string, number>();
     const events = { emit: vi.fn() };
@@ -60,10 +72,29 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
         };
         const outbox = new OutboxService(dataSource, MessageValidator.fromDirectory(CONTRACTS_DIR));
         const authorizations = new RmaAuthorizationService(new ComplaintUpdateOutboxService(outbox));
+        // The cancellation of Inventory (ST-308.4) runs through the real service of the coordinator's cancellation, over real SQL.
+        const returnPickups = new ReturnPickupPublicationService(outbox);
+        const dispatchEvents = {
+            create: async (data: Record<string, unknown>, opts: { manager: EntityManager }) => {
+                await opts.manager.query(
+                    `INSERT INTO dispatch_events (dispatch_id, event_type, detail, actor_type, reason, metadata, created_at)
+                     VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7)`,
+                    [data.dispatchId, data.eventType, data.detail, data.actorType ?? null, data.reason ?? null, JSON.stringify(data.metadata), data.occurredAt],
+                );
+            },
+        };
+        const batchExit = new BatchExitService(new RouteBatchClosingService(), new RouteManifestService());
+        const locks = new DispatchLockService(batchExit);
+        cancellations = new DispatchCancelService(
+            undefined as never, locks, undefined as never, dispatchEvents as never, new RouteBatchClosingService(), batchExit, { emit: vi.fn() } as never,
+            new OrderDispatchEventsService(undefined as never), returnPickups,
+        );
+        requests = new PickupCancellationRequestService(undefined as never, locks, returnPickups, dispatchEvents as never);
+        const pickups = new PickupOrderService(cancellations);
         return [
-            new RmaPickupConsumer(bus as never, transaction as never, syncStates as never, new PickupOrderService(), events as never, authorizations),
+            new RmaPickupConsumer(bus as never, transaction as never, syncStates as never, pickups, events as never, authorizations),
             new RmaAuthorizationRejectedConsumer(bus as never, transaction as never, authorizations),
-            new RmaCancelledConsumer(bus as never, transaction as never, syncStates as never, new PickupOrderService(), events as never, authorizations),
+            new RmaCancelledConsumer(bus as never, transaction as never, syncStates as never, pickups, events as never, authorizations),
         ];
     };
 
@@ -112,7 +143,7 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
              VALUES ((SELECT role_id FROM roles WHERE name = 'coordinator'), 'IT coordinator', $1, 'not-a-real-hash') RETURNING user_id`,
             [`it-${RUN}-${++counter}`],
         )) as { user_id: number }[];
-        const authorizationRequestId = randomUUID();
+        const authorizationRequestId = generateMessageId(); // the messageId of the request: a UUID v7, as the outgoing contracts require
         const crmCaseId = `CRM-${RUN}-${counter}`;
         const withStatus = overrides.status !== undefined;
         const [created] = (await manager().query(
@@ -130,7 +161,7 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
                 overrides.status === 'rejected' ? 'NO_STOCK' : null, overrides.status === 'rejected' ? 1 : null,
             ],
         )) as { delivery_complaint_case_id: number }[];
-        return { complaintId: created.delivery_complaint_case_id, authorizationRequestId, crmCaseId };
+        return { complaintId: created.delivery_complaint_case_id, authorizationRequestId, crmCaseId, userId: user.user_id };
     };
 
     const pickupsOf = async (rmaId: string) =>
@@ -158,6 +189,8 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
         dataSource = new DataSource({
             type: 'postgres', host: process.env.TEST_DB_HOST ?? 'localhost', port: Number(PORT),
             username: process.env.TEST_DB_USER, password: process.env.TEST_DB_PASSWORD, database: process.env.TEST_DB_NAME,
+            // The cancellation writes the order/dispatch history through `manager.getRepository(OrderDispatchEventEntity)`.
+            entities: [OrderDispatchEventEntity],
         });
         await dataSource.initialize();
         fixtures = new TrackedFixtures(dataSource, `RMA${RUN}`);
@@ -484,6 +517,111 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
             const error = await cancel('MANUAL-DSP-2026-00001').catch((e: unknown) => e);
 
             expect((error as RejectedMessageException).reasonCode).toBe('reserved_rma_prefix');
+        });
+
+        it.each([
+            ['pickup_scheduled', 'provisional'],
+            ['assigned', 'confirmed'],
+        ])('a %s stop in a %s batch (it has not left) is cancelled and leaves the batch, taken out by the system', async (status, batchStatus) => {
+            const [warehouse] = await fixtures.warehouses();
+            const notStarted = await fixtures.createBatch({
+                shiftDate: '2026-11-30', vehicleId: await fixtures.createVehicle(), zoneId: await fixtures.createZone('N'), warehouseId: warehouse!.id, status: batchStatus,
+            });
+            const { complaint, rmaId, stop } = await approved();
+            await manager().query(
+                `UPDATE dispatches SET route_batch_id = $1, sequence_order = 1, dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = $3) WHERE dispatch_id = $2`,
+                [notStarted, stop.dispatch_id, status],
+            );
+
+            await cancel(rmaId, { authorizationRequestId: complaint.authorizationRequestId });
+
+            expect((await pickupsOf(rmaId))[0]).toMatchObject({ dispatch_id: stop.dispatch_id, status: 'cancelled', route_batch_id: null });
+            expect((await statusOf(complaint.complaintId)).authorization_status).toBe('cancelled');
+            const [removed] = (await manager().query(
+                `SELECT actor_type, actor_user_id, metadata->>'cause' AS cause FROM route_batch_events WHERE route_batch_id = $1 AND event_type = 'order_removed'`,
+                [notStarted],
+            )) as { actor_type: string; actor_user_id: number | null; cause: string }[];
+            expect(removed).toEqual({ actor_type: 'system', actor_user_id: null, cause: 'inventory_cancelled' });
+            expect(events.emit).toHaveBeenLastCalledWith('dispatch.status_changed', expect.objectContaining({ dispatchId: stop.dispatch_id, status: 'cancelled', previousStatus: status }));
+        });
+
+        it('tells Inventory the pickup is cancelled (status_changed) and CRM that the complaint ends cancelled, in the same transaction', async () => {
+            const { complaint, rmaId, stop } = await approved();
+
+            await cancel(rmaId, { authorizationRequestId: complaint.authorizationRequestId });
+
+            const toInventory = (await manager().query(
+                `SELECT type, payload->'data' AS data FROM outbound_messages WHERE payload->'data'->>'rmaId' = $1 AND type = 'dispatch.return_pickup.status_changed'`,
+                [rmaId],
+            )) as { type: string; data: Record<string, unknown> }[];
+            expect(toInventory).toHaveLength(1);
+            expect(toInventory[0].data).toMatchObject({
+                rmaId, pickupDispatchId: stop.dispatch_id, recordVersion: 1, status: 'cancelled', reasonCode: 'CUSTOMER_WITHDREW', crmCaseId: complaint.crmCaseId,
+            });
+            expect((await outboxOf(complaint.crmCaseId)).map((u) => u.data.status)).toEqual(['authorization_approved', 'pickup_cancelled']);
+        });
+
+        describe('the coordinator asks Inventory to cancel (cancel_pending)', () => {
+            const ask = async (dispatchId: number, userId: number) =>
+                await (requests as unknown as { apply: (...args: unknown[]) => Promise<Record<string, unknown>> }).apply(manager(), dispatchId, { reason: 'The customer withdrew.' }, userId, new Date());
+
+            it('publishes cancel_requested, leaves the pickup as it is, and cancels only when Inventory confirms the same request', async () => {
+                const { complaint, rmaId, stop } = await approved();
+
+                const request = await ask(stop.dispatch_id, complaint.userId);
+
+                expect(request).toMatchObject({ cancellationStatus: 'cancel_pending', pickupStatus: 'pickup_scheduled', reasonCode: 'COORD_CANCELLED', alreadyRequested: false });
+                expect((await pickupsOf(rmaId))[0].status).toBe('pickup_scheduled');
+                const [state] = (await manager().query(
+                    `SELECT authorization_status, cancellation_request_id, cancellation_record_version FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`,
+                    [complaint.complaintId],
+                )) as { authorization_status: string; cancellation_request_id: string; cancellation_record_version: number }[];
+                expect(state).toEqual({ authorization_status: 'cancel_pending', cancellation_request_id: request.cancellationRequestId, cancellation_record_version: 1 });
+                const [queued] = (await manager().query(`SELECT message_id, payload->'data' AS data FROM outbound_messages WHERE type = 'dispatch.return_authorization.cancel_requested' AND payload->'data'->>'rmaId' = $1`, [rmaId])) as { message_id: string; data: Record<string, unknown> }[];
+                expect(queued.message_id).toBe(request.cancellationRequestId);
+                expect(queued.data).toMatchObject({ complaintId: complaint.complaintId, crmCaseId: complaint.crmCaseId, pickupDispatchId: stop.dispatch_id, recordVersion: 1 });
+
+                // Inventory confirms: the pickup is cancelled, the case ends `cancelled` keeping the request, CRM hears it.
+                await cancel(rmaId, { authorizationRequestId: complaint.authorizationRequestId, cancellationRequestId: request.cancellationRequestId });
+
+                expect((await pickupsOf(rmaId))[0].status).toBe('cancelled');
+                const [done] = (await manager().query(`SELECT authorization_status, cancellation_request_id FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`, [complaint.complaintId])) as { authorization_status: string; cancellation_request_id: string }[];
+                expect(done).toEqual({ authorization_status: 'cancelled', cancellation_request_id: request.cancellationRequestId });
+                expect((await outboxOf(complaint.crmCaseId)).map((u) => u.data.status)).toEqual(['authorization_approved', 'pickup_cancelled']);
+            });
+
+            it('asking twice sends one request', async () => {
+                const { complaint, rmaId, stop } = await approved();
+
+                const first = await ask(stop.dispatch_id, complaint.userId);
+                const second = await ask(stop.dispatch_id, complaint.userId);
+
+                expect(second).toMatchObject({ cancellationRequestId: first.cancellationRequestId, alreadyRequested: true });
+                const rows = (await manager().query(`SELECT 1 FROM outbound_messages WHERE type = 'dispatch.return_authorization.cancel_requested' AND payload->'data'->>'rmaId' = $1`, [rmaId])) as unknown[];
+                expect(rows).toHaveLength(1);
+            });
+
+            it('the coordinator cannot cancel an approved RMA directly, and a confirmation for another request is rejected', async () => {
+                const { complaint, rmaId, stop } = await approved();
+                await ask(stop.dispatch_id, complaint.userId);
+
+                // `cancel` opens its own transaction; the spec runs inside one, so it calls the step that runs in the caller's.
+                const direct = (cancellations as unknown as { apply: (...args: unknown[]) => Promise<unknown> })
+                    .apply(manager(), stop.dispatch_id, { reason: 'Direct.' }, complaint.userId, 'warehouse_return_pickup', new Date());
+                await expect(direct).rejects.toMatchObject({ response: { error: 'RMA_CANCELLATION_REQUIRES_INVENTORY' } });
+                const error = await cancel(rmaId, { cancellationRequestId: generateMessageId() }).catch((e: unknown) => e);
+
+                expect((error as RejectedMessageException).reasonCode).toBe('ambiguous_correlation');
+                expect((await pickupsOf(rmaId))[0].status).toBe('pickup_scheduled');
+            });
+
+            it('a pickup without a case (registered by hand, or an RMA without a complaint) is not requestable', async () => {
+                const legacy = rma();
+                await send(requested(legacy), 1);
+                const [{ dispatch_id }] = await pickupsOf(legacy);
+
+                await expect(ask(dispatch_id, 1)).rejects.toThrow(/approved for a complaint|cancelled with PATCH/i);
+            });
         });
 
         it('Inventory can cancel on its own an RMA that did not come from a complaint', async () => {

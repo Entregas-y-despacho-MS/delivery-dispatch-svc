@@ -30,7 +30,8 @@ describe('BatchExitService.leave', () => {
         expect(sqls()[0]).toContain('SET route_batch_id = NULL, sequence_order = NULL, version = version + 1');
         expect(sqls().some((sql) => sql.includes('unnest($1::int[]) AS id'))).toBe(true);
         expect(events()).toHaveLength(1);
-        expect(JSON.parse(events()[0][1][4])).toMatchObject({ dispatchId: 2, rescheduleId: 4, previousSequence: 2, batchStatusBefore: 'provisional', shiftedDispatchIds: [3] });
+        expect(events()[0][1][3]).toBe('user'); // the actor type: a coordinator
+        expect(JSON.parse(events()[0][1][5])).toMatchObject({ dispatchId: 2, rescheduleId: 4, previousSequence: 2, batchStatusBefore: 'provisional', shiftedDispatchIds: [3] });
     });
 
     it('provisional and emptied: cancels the batch and records both events', async () => {
