@@ -1,4 +1,5 @@
 import { Module } from '@nestjs/common';
+import { ComplaintCasesModule } from '../../modules/dispatch/complaint-cases/complaint-cases.module.js';
 import { DispatchEventsModule } from '../../modules/dispatch/dispatch-events/dispatch-events.module.js';
 import { DeliveryEvidencesModule } from '../../modules/dispatch/delivery-evidences/delivery-evidences.module.js';
 import { DispatchesModule } from '../../modules/dispatch/dispatches/dispatches.module.js';
@@ -8,7 +9,7 @@ import { DispatchStatusController } from './controllers/dispatch-status.controll
 import { DispatchStatusService } from './services/dispatch-status.service.js';
 
 @Module({
-    imports: [DispatchesModule, DispatchEventsModule, DeliveryEvidencesModule, DispatchStatusPublicationModule, RouteBatchClosingModule],
+    imports: [DispatchesModule, DispatchEventsModule, DeliveryEvidencesModule, DispatchStatusPublicationModule, RouteBatchClosingModule, ComplaintCasesModule],
     controllers: [DispatchStatusController],
     providers: [DispatchStatusService],
 })

@@ -87,12 +87,14 @@ Cada fila es un handler decorado con `@AuditAction`. El catálogo (`domain/admin
 | `dispatch.cancelled` | dispatch | PATCH /pickup-orders/:id/cancel | `PickupOrdersController.cancel` | `admin-audit-dispatch-decisions` |
 | `dispatch.rescheduled` | dispatch | POST /dispatches/:id/reschedule, /return | `DispatchRescheduleController.reschedule, returnToWarehouse` | `admin-audit-dispatch-decisions` |
 | `dispatch.rescheduled` | dispatch | PATCH /dispatches/:id/priority | `DispatchesController.changePriority` | `admin-audit-dispatch-decisions` |
+| `outbound_message.requeued` | outbound_message | POST /outbound-messages/:messageId/requeue | `OutboundMessagesController.requeue` | `outbound-messages-requeue` |
 | `audit.exported` | audit | GET /audit/admin-events/export | `AdminAuditEventsController.exportEvents` | `admin-audit-export` |
 
 Qué guarda `metadata` según la acción (valores fijos del código, campos declarados del body y, solo donde se indica, lo que el handler anota con `annotateAudit` una vez que actuó, p. ej. la versión de settings; todo pasa por el mismo filtro; las claves de secretos y datos personales se descartan siempre). Salvedad: `value` de `setting.updated` es el valor que se escribió, texto de hasta 200 caracteres; hoy las claves de `settings` son reglas de negocio, así que una clave futura que guarde un secreto no debe auditarse con `value`:
 
 | Acción | `metadata` |
 |---|---|
+| `outbound_message.requeued` | ninguna: el request no lleva body y la entidad (`outbound_message`, con el `messageId`) ya la identifica |
 | `user.created` | `roleId` |
 | `user.updated` | `active`. No distingue el reseteo de contraseña por un admin de una edición de datos: `metadata` fija no puede depender del cuerpo |
 | `user.role_changed` | `roleId` |

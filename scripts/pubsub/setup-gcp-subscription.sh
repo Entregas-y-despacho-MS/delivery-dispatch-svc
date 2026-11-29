@@ -80,11 +80,13 @@ for schema in contracts/messages/schemas/*.schema.json; do
 done
 
 # The CRM complaint flow (ES-298) is not optional: the complaint arrives through the shared input topic (routed by
-# its `type`), is rejected into its dead-letter topic and is answered on the two acknowledgement topics.
+# its `type`), is rejected into its dead-letter topic and is answered on the two acknowledgement topics; its progress goes out on the `updated` topic (a
+# missing one makes those messages fail at once, ST-299.3).
 required_topics=(
     crm.delivery_complaint.opened.dead-letter
     dispatch.delivery_complaint.received
     dispatch.delivery_complaint.rejected
+    dispatch.delivery_complaint.updated
 )
 for required in "${required_topics[@]}"; do
     if ! gcloud pubsub topics describe "$required" --project="$project" >/dev/null 2>&1; then

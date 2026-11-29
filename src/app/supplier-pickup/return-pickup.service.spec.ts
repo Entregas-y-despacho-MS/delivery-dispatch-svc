@@ -35,6 +35,7 @@ describe('ReturnPickupService', () => {
     let manager: { query: ReturnType<typeof vi.fn> };
     let dispatchEvents: { findByClientEventId: ReturnType<typeof vi.fn>; create: ReturnType<typeof vi.fn> };
     let service: ReturnPickupService;
+    let complaintUpdates: { lockCaseOfPickup: ReturnType<typeof vi.fn>; notify: ReturnType<typeof vi.fn> };
     const custody = new Date('2026-11-07T14:00:00.000Z');
 
     function mockOwnership(dispatch = baseDispatch(), driverId = DRIVER_ID) {
@@ -59,7 +60,12 @@ describe('ReturnPickupService', () => {
                 return null;
             }),
         };
-        service = new ReturnPickupService(dataSource as never, dispatchEvents as never, evidences as never, orderEvents as never);
+        // ST-299.3: the update for CRM. The service has its own spec; here only how the collection calls it.
+        complaintUpdates = {
+            lockCaseOfPickup: vi.fn().mockResolvedValue(null),
+            notify: vi.fn().mockResolvedValue({ messageId: 'msg', recordVersion: 1 }),
+        };
+        service = new ReturnPickupService(dataSource as never, dispatchEvents as never, evidences as never, orderEvents as never, complaintUpdates as never);
         mockOwnership();
     });
 
@@ -126,6 +132,67 @@ describe('ReturnPickupService', () => {
         expect(result).toEqual({ dispatchId: DISPATCH_ID, status: 'picked_up_in_transit', custodyReceivedAt: custody, checklistComplete: false });
         expect(updates()).toHaveLength(0);
         expect(dispatchEvents.create).not.toHaveBeenCalled();
+    });
+
+    describe('update for CRM (ST-299.3)', () => {
+        const RETURN_CASE = { complaintId: 57, crmCaseId: 'CRM-CASE-1', caseVersion: 3, dispatchId: 482, rmaId: 'RMA-1' };
+
+        it('queues picked_up in the same transaction, with the instant of the device', async () => {
+            complaintUpdates.lockCaseOfPickup.mockResolvedValue(RETURN_CASE);
+            const body = request();
+
+            await service.registerCollection(DISPATCH_ID, DRIVER_ID, body);
+
+            expect(complaintUpdates.lockCaseOfPickup).toHaveBeenCalledWith(manager, DISPATCH_ID);
+            expect(complaintUpdates.notify).toHaveBeenCalledTimes(1);
+            expect(complaintUpdates.notify).toHaveBeenCalledWith(manager, RETURN_CASE, 'picked_up', new Date(body.occurredAt), { pickupDispatchId: DISPATCH_ID });
+        });
+
+        it('locks the case before the route batch and the pickup, the order of the consumers of ST-308.3', async () => {
+            complaintUpdates.lockCaseOfPickup.mockResolvedValue(RETURN_CASE);
+
+            await service.registerCollection(DISPATCH_ID, DRIVER_ID, request());
+
+            const lockOrder = complaintUpdates.lockCaseOfPickup.mock.invocationCallOrder[0];
+            const firstQuery = manager.query.mock.invocationCallOrder[0];
+            expect(lockOrder).toBeLessThan(firstQuery);
+        });
+
+        it('tells nothing for a pickup that does not come from a complaint', async () => {
+            await service.registerCollection(DISPATCH_ID, DRIVER_ID, request());
+
+            expect(complaintUpdates.notify).not.toHaveBeenCalled();
+        });
+
+        it('a retry of the same eventId queues nothing again', async () => {
+            complaintUpdates.lockCaseOfPickup.mockResolvedValue(RETURN_CASE);
+            dispatchEvents.findByClientEventId.mockResolvedValue({
+                dispatchId: DISPATCH_ID, eventType: 'status_changed', createdAt: custody, metadata: { kind: RETURN_PICKUP_COLLECTION_KIND, checklistComplete: true },
+            });
+            mockOwnership(baseDispatch({ status: 'picked_up_in_transit', custody_received_at: custody }));
+
+            await service.registerCollection(DISPATCH_ID, DRIVER_ID, request());
+
+            expect(complaintUpdates.notify).not.toHaveBeenCalled();
+        });
+
+        it.each([
+            ['another type', baseDispatch({ dispatch_type: 'delivery' })],
+            ['a status other than in_transit', baseDispatch({ status: 'out_for_delivery' })],
+        ])('a collection refused for %s queues nothing', async (_name, dispatch) => {
+            complaintUpdates.lockCaseOfPickup.mockResolvedValue(RETURN_CASE);
+            mockOwnership(dispatch);
+
+            await expect(service.registerCollection(DISPATCH_ID, DRIVER_ID, request())).rejects.toBeDefined();
+            expect(complaintUpdates.notify).not.toHaveBeenCalled();
+        });
+
+        it('fails the collection, and writes nothing else, when the update cannot be queued', async () => {
+            complaintUpdates.lockCaseOfPickup.mockResolvedValue(RETURN_CASE);
+            complaintUpdates.notify.mockRejectedValueOnce(new Error('outbox down'));
+
+            await expect(service.registerCollection(DISPATCH_ID, DRIVER_ID, request())).rejects.toThrow('outbox down');
+        });
     });
 
     it('rejects an eventId already used by another kind of event (409)', async () => {

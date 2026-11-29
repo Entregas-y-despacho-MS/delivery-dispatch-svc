@@ -154,6 +154,68 @@ describe('OutboxPublisherService', () => {
             expect(JSON.parse(params[4] as string)).toMatchObject({ messageId: MESSAGE_ID, type: TYPE, attempts: 3 });
         });
 
+        describe('a refusal that waiting will not fix (ST-299.3)', () => {
+            const refuse = (code: number, message = 'NOT_FOUND: topic dispatch.delivery_complaint.updated does not exist') =>
+                bus.publish.mockRejectedValue(Object.assign(new Error(message), { code }));
+
+            it.each([3, 5, 7, 9, 12, 16])('leaves the message failed at the first attempt for the gRPC status %i, without any retry', async (code) => {
+                refuse(code);
+
+                const result = await service().publishPending();
+
+                expect(result).toEqual({ sent: 0, retried: 0, failed: 1 });
+                expect(schedule()).toBeUndefined();
+                const alert = giveUp()!;
+                expect(alert.sql).toContain("status = 'failed'");
+                expect(alert.params.slice(0, 3)).toEqual([MESSAGE_ID, 1, OUTBOUND_MESSAGE_FAILED_ACTION]);
+            });
+
+            it('writes the alert in the same statement, marked as permanent, and keeps the safe reason', async () => {
+                refuse(5, 'NOT_FOUND: topic does not exist\n    at Publisher.send (/app/dist/publisher.js:10:5)');
+
+                await service().publishPending();
+
+                const alert = giveUp()!;
+                expect(JSON.parse(alert.params[3] as string)).toMatchObject({
+                    messageId: MESSAGE_ID, type: TYPE, attempts: 1, permanent: true,
+                });
+                expect(alert.params[4]).toBe('NOT_FOUND: topic does not exist');
+            });
+
+            it('does not wait for the age of the message: a young message is failed at once', async () => {
+                claimed = [row(MESSAGE_ID, 0, 1)];
+                refuse(7);
+
+                expect((await service().publishPending()).failed).toBe(1);
+            });
+
+            it.each([1, 2, 4, 8, 10, 13, 14])('keeps retrying the gRPC status %i, with the schedule of any transient failure', async (code) => {
+                bus.publish.mockRejectedValue(Object.assign(new Error('transient'), { code }));
+
+                const result = await service().publishPending();
+
+                expect(result).toEqual({ sent: 0, retried: 1, failed: 0 });
+                expect(giveUp()).toBeUndefined();
+                expect(schedule()?.params.slice(0, 3)).toEqual([MESSAGE_ID, 1, 1]);
+            });
+
+            it('does not mark as permanent the alert of a message that gave up after the window', async () => {
+                claimed = [row(MESSAGE_ID, 50, 240 * MINUTE)];
+                bus.publish.mockRejectedValue(new Error('broker down'));
+
+                await service().publishPending();
+
+                expect(JSON.parse(giveUp()!.params[3] as string)).not.toHaveProperty('permanent');
+            });
+
+            it('does not count a refusal for a message that another instance already resolved', async () => {
+                stillPending = false;
+                refuse(5);
+
+                expect(await service().publishPending()).toEqual({ sent: 0, retried: 0, failed: 0 });
+            });
+        });
+
         it('stores the sanitized reason of the failure with the new schedule (ST-299.2)', async () => {
             bus.publish.mockRejectedValue(new Error('broker down\n    at Publisher.send (/app/dist/publisher.js:10:5)'));
 
