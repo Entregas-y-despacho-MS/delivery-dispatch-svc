@@ -35,7 +35,8 @@ describe('ReturnPickupService', () => {
     let manager: { query: ReturnType<typeof vi.fn> };
     let dispatchEvents: { findByClientEventId: ReturnType<typeof vi.fn>; create: ReturnType<typeof vi.fn> };
     let service: ReturnPickupService;
-    let complaintUpdates: { lockCaseOfPickup: ReturnType<typeof vi.fn>; notify: ReturnType<typeof vi.fn> };
+    let complaintUpdates: { lockCaseOfPickup: ReturnType<typeof vi.fn>; isRmaCancelled: ReturnType<typeof vi.fn>; notify: ReturnType<typeof vi.fn> };
+    let returnPickups: { publishStatus: ReturnType<typeof vi.fn> };
     const custody = new Date('2026-11-07T14:00:00.000Z');
 
     function mockOwnership(dispatch = baseDispatch(), driverId = DRIVER_ID) {
@@ -63,13 +64,34 @@ describe('ReturnPickupService', () => {
         // ST-299.3: the update for CRM. The service has its own spec; here only how the collection calls it.
         complaintUpdates = {
             lockCaseOfPickup: vi.fn().mockResolvedValue(null),
+            isRmaCancelled: vi.fn().mockResolvedValue(false),
             notify: vi.fn().mockResolvedValue({ messageId: 'msg', recordVersion: 1 }),
         };
-        service = new ReturnPickupService(dataSource as never, dispatchEvents as never, evidences as never, orderEvents as never, complaintUpdates as never);
+        returnPickups = { publishStatus: vi.fn().mockResolvedValue(1) };
+        service = new ReturnPickupService(dataSource as never, dispatchEvents as never, evidences as never, orderEvents as never, complaintUpdates as never, returnPickups as never);
         mockOwnership();
     });
 
     const updates = () => manager.query.mock.calls.filter(([sql]) => String(sql).includes('UPDATE dispatches'));
+
+    it('tells Inventory the pickup was collected, with the instant of the device, whether or not there is a complaint (ST-308.4)', async () => {
+        const dto = request();
+
+        await service.registerCollection(DISPATCH_ID, DRIVER_ID, dto);
+
+        expect(complaintUpdates.notify).not.toHaveBeenCalled(); // no complaint in this case
+        expect(returnPickups.publishStatus).toHaveBeenCalledWith(manager, { pickupDispatchId: DISPATCH_ID, status: 'picked_up', changedAt: new Date(dto.occurredAt) });
+    });
+
+    it('refuses to collect goods of an RMA that Inventory cancelled, writing and publishing nothing (RMA_CANCELLED)', async () => {
+        complaintUpdates.isRmaCancelled.mockResolvedValue(true);
+
+        await expect(service.registerCollection(DISPATCH_ID, DRIVER_ID, request())).rejects.toMatchObject({ response: { error: 'RMA_CANCELLED' } });
+
+        expect(updates()).toHaveLength(0);
+        expect(dispatchEvents.create).not.toHaveBeenCalled();
+        expect(returnPickups.publishStatus).not.toHaveBeenCalled();
+    });
 
     it('collects a complete checklist: picked_up_in_transit and one dispatch event, no observations needed', async () => {
         const result = await service.registerCollection(DISPATCH_ID, DRIVER_ID, request());

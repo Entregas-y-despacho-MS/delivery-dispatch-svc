@@ -13,12 +13,19 @@ import { PickupCancellationRequestDto } from './dto/pickup-cancellation-request.
 
 const RETURN_PICKUP_TYPE = 'warehouse_return_pickup';
 
-/** The pickup is still the coordinator's to plan, or planned in a route that has not left: Inventory can still be asked. */
+/**
+ * Inventory can be asked while the driver has not collected the pickup: before the route (`pickup_scheduled`, `address_review`,
+ * `in_planning`, `assigned`), on his way (`out_for_delivery`) or after it failed (`incident`, `not_delivered`: the case the HU
+ * describes, a failed pickup whose cancellation is asked for). They are the states `cancelByInventory` cancels when Inventory confirms.
+ */
 const REQUESTABLE_STATUSES: readonly string[] = [
     DispatchStatusEnum.PICKUP_SCHEDULED,
     DispatchStatusEnum.ADDRESS_REVIEW,
     DispatchStatusEnum.IN_PLANNING,
     DispatchStatusEnum.ASSIGNED,
+    DispatchStatusEnum.OUT_FOR_DELIVERY,
+    DispatchStatusEnum.INCIDENT,
+    DispatchStatusEnum.NOT_DELIVERED,
 ];
 
 interface CaseRow {

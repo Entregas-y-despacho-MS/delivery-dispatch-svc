@@ -70,13 +70,13 @@ describe('PickupCancellationRequestService (ST-308.4)', () => {
         expect(String(caseLock![0])).toContain('FOR UPDATE');
     });
 
-    it.each(['pickup_scheduled', 'address_review', 'in_planning', 'assigned'])('a pickup in %s can be asked', async (status) => {
+    it.each(['pickup_scheduled', 'address_review', 'in_planning', 'assigned', 'out_for_delivery', 'incident', 'not_delivered'])('a pickup in %s can be asked', async (status) => {
         const { service } = build({ status });
 
         await expect(service.request(42, dto, 7, NOW)).resolves.toMatchObject({ pickupStatus: status, alreadyRequested: false });
     });
 
-    it.each(['in_transit', 'picked_up_in_transit', 'returned_to_warehouse', 'cancelled', 'incident'])('a pickup in %s answers 409 and sends nothing', async (status) => {
+    it.each(['in_transit', 'picked_up_in_transit', 'returned_to_warehouse', 'cancelled'])('a pickup in %s answers 409 and sends nothing', async (status) => {
         const { service, query, returnPickups } = build({ status });
 
         await expect(service.request(42, dto, 7, NOW)).rejects.toBeInstanceOf(DispatchCancelNotAllowedException);

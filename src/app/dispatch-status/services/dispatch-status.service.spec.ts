@@ -126,6 +126,8 @@ function setup(options: {
         pickupFailureReason: vi.fn().mockResolvedValue('INC_CUST_ABSENT'),
         notify: vi.fn().mockResolvedValue({ messageId: 'msg', recordVersion: 1 }),
     };
+    // ST-308.4: the status message for Inventory, published for every failed return pickup, with or without a complaint.
+    const returnPickups = { publishStatus: vi.fn().mockResolvedValue(1) };
     const service = new DispatchStatusService(
         dataSource as never,
         dispatchEvents as unknown as DispatchEventsService,
@@ -135,8 +137,9 @@ function setup(options: {
         new RouteBatchClosingService(),
         orderEvents as never,
         complaintUpdates as never,
+        returnPickups as never,
     );
-    return { service, manager, dataSource, dispatchEvents, deliveryEvidences, events, statusPublication, saved, orderEvents, complaintUpdates };
+    return { service, manager, dataSource, dispatchEvents, deliveryEvidences, events, statusPublication, saved, orderEvents, complaintUpdates, returnPickups };
 }
 
 describe('DispatchStatusService.update', () => {
@@ -234,6 +237,24 @@ describe('DispatchStatusService.update', () => {
             expect(ctx.complaintUpdates.notify).toHaveBeenCalledWith(
                 ctx.manager, RETURN_CASE, 'pickup_failed', new Date(body.occurredAt), { pickupDispatchId: 12, reasonCode: 'INC_CUST_ABSENT' },
             );
+        });
+
+        it('tells Inventory the pickup failed with the same reason, with or without a complaint (ST-308.4), and a delivery that failed tells nobody', async () => {
+            const withCase = pickup();
+            const body = dto(DispatchStatusEnum.NOT_DELIVERED);
+            await withCase.service.update(12, body, 7);
+            expect(withCase.returnPickups.publishStatus).toHaveBeenCalledWith(withCase.manager, {
+                pickupDispatchId: 12, status: 'pickup_failed', changedAt: new Date(body.occurredAt), reasonCode: 'INC_CUST_ABSENT',
+            });
+
+            const withoutCase = pickup({ returnCase: null });
+            await withoutCase.service.update(12, dto(DispatchStatusEnum.NOT_DELIVERED), 7);
+            expect(withoutCase.returnPickups.publishStatus).toHaveBeenCalledTimes(1);
+            expect(withoutCase.complaintUpdates.notify).not.toHaveBeenCalled();
+
+            const delivery = setup({ current: DispatchStatusEnum.IN_TRANSIT });
+            await delivery.service.update(12, dto(DispatchStatusEnum.NOT_DELIVERED), 7);
+            expect(delivery.returnPickups.publishStatus).not.toHaveBeenCalled();
         });
 
         it('locks the case before it locks the route batch, the order of the consumers of ST-308.3', async () => {

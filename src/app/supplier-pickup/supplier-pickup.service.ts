@@ -9,6 +9,7 @@ import { ORDER_DISPATCH_ACTIONS } from '../../modules/audit/order-dispatch-event
 import { OrderDispatchEventsService } from '../../modules/audit/order-dispatch-events/services/order-dispatch-events.service.js';
 import { DeliveryEvidencesService } from '../../modules/dispatch/delivery-evidences/services/delivery-evidences.service.js';
 import { DispatchIncidentsService } from '../../modules/dispatch/dispatch-incidents/services/dispatch-incidents.service.js';
+import { ReturnPickupPublicationService } from '../../modules/dispatch/return-pickup-publication/return-pickup-publication.service.js';
 import { loadOwnedDispatch } from './owned-dispatch.js';
 import { IncidentReasonNotFoundException } from '../../modules/catalog/incident-reasons/exceptions/incident-reason-not-found.exception.js';
 import { DispatchStatusPublicationService } from '../../modules/dispatch/dispatch-status-publication/dispatch-status-publication.service.js';
@@ -39,6 +40,7 @@ export class SupplierPickupService {
         private readonly statusPublication: DispatchStatusPublicationService,
         private readonly outbox: OutboxService,
         private readonly orderEvents: OrderDispatchEventsService,
+        private readonly returnPickups: ReturnPickupPublicationService,
     ) {}
 
     async registerCollection(dispatchId: number, driverId: number, dto: RegisterSupplierPickupDto): Promise<SupplierPickupResponseDto> {
@@ -232,13 +234,17 @@ export class SupplierPickupService {
             [occurredAt, dispatchId],
         );
 
-        // Status does not change here; the message is still dispatch.transfer.status_changed (informative only).
-        const outboundRecordVersion = await this.statusPublication.publishTransferUpdate(manager, {
-            dispatchId,
-            status: 'picked_up_in_transit',
-            previousStatus: 'picked_up_in_transit',
-            occurredAt,
-        });
+        // Status does not change here. A customer return pickup tells Inventory with its own message (ST-308.4, `arrived`) and no longer
+        // with the generic one, which carried the RMA as a sales order; a supplier pickup keeps dispatch.transfer.status_changed
+        // (informative only).
+        const outboundRecordVersion = dispatch.dispatch_type === 'warehouse_return_pickup'
+            ? await this.returnPickups.publishStatus(manager, { pickupDispatchId: dispatchId, status: 'arrived', changedAt: occurredAt })
+            : await this.statusPublication.publishTransferUpdate(manager, {
+                dispatchId,
+                status: 'picked_up_in_transit',
+                previousStatus: 'picked_up_in_transit',
+                occurredAt,
+            });
 
         await this.dispatchEvents.create({
             dispatchId,

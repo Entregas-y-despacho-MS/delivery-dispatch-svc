@@ -40,7 +40,7 @@ export class SupplierPickupController {
     @ApiConflict(
         { code: 'DISPATCH_NOT_SUPPLIER_PICKUP', message: 'This endpoint only applies to a supplier pickup.' },
         { code: 'DISPATCH_NOT_IN_TRANSIT', message: 'A supplier pickup can only be collected while in_transit.' },
-        { code: 'SUPPLIER_PICKUP_ITEMS_MISMATCH', message: 'items must match exactly the items expected for this pickup.' },
+        { code: 'SUPPLIER_PICKUP_ITEMS_MISMATCH', message: 'items must match exactly the items expected for this pickup, no duplicates.' },
         { code: 'EVENT_ID_ALREADY_USED', message: 'This eventId was already used for another event.' },
     )
     @ApiUnprocessableEntity(
@@ -64,7 +64,7 @@ export class SupplierPickupController {
     @ApiIdParam('Dispatch')
     @ApiOperation({
         summary: 'Register the collection of a customer return pickup',
-        description: 'The assigned driver registers the physical inspection (3-point checklist, observations mandatory when any point is unchecked), with the photo and the customer signature already uploaded for this dispatch. The warehouse_return_pickup dispatch moves from in_transit to picked_up_in_transit. eventId makes retries idempotent. The arrival at the warehouse is then registered with POST /dispatches/:id/arrived-at-warehouse.',
+        description: 'The assigned driver registers the physical inspection (3-point checklist, observations mandatory when any point is unchecked), with the photo and the customer signature already uploaded for this dispatch. The warehouse_return_pickup dispatch moves from in_transit to picked_up_in_transit. eventId makes retries idempotent. If Inventory cancelled the RMA of the pickup meanwhile, the registration is rejected with 409 RMA_CANCELLED. The arrival at the warehouse is then registered with POST /dispatches/:id/arrived-at-warehouse.',
     })
     @ApiOkResponse({ type: ReturnPickupResponseDto, description: 'The pickup was registered (or this eventId was already processed; the original result is returned).', headers: { [SETTINGS_VERSION_HEADER]: { description: 'Current operational settings version. Reload settings when this value changes.', schema: { type: 'integer' } } } })
     @ApiBadRequests({ validation: true, id: true, example: ['eventId must be a UUID v7', 'checklist.completeParts must be a boolean value'] })
@@ -74,6 +74,7 @@ export class SupplierPickupController {
     @ApiConflict(
         { code: 'DISPATCH_NOT_RETURN_PICKUP', message: 'This endpoint only applies to a customer return pickup (warehouse_return_pickup).' },
         { code: 'DISPATCH_NOT_IN_TRANSIT', message: 'A return pickup can only be collected while in_transit.' },
+        { code: 'RMA_CANCELLED', message: 'Inventory cancelled the RMA of this pickup; the goods must not be collected.' },
         { code: 'EVENT_ID_ALREADY_USED', message: 'This eventId was already used for another event.' },
     )
     @ApiUnprocessableEntity(
@@ -98,7 +99,7 @@ export class SupplierPickupController {
     @ApiIdParam('Dispatch')
     @ApiOperation({
         summary: 'Register the driver’s arrival at the destination warehouse',
-        description: 'The assigned driver marks arrival at the destination warehouse for a picked_up_in_transit supplier pickup or customer return pickup (warehouse_return_pickup). Accepted only once per dispatch and never marks the goods as received: the dispatch stays picked_up_in_transit (Inventarios still receives dispatch.transfer.status_changed) until the matching inventory.receipt.confirmed arrives, which is what moves a customer return pickup to returned_to_warehouse. eventId makes retries idempotent: repeating the same eventId returns the original result, even after the receipt was confirmed; a new eventId after that is refused with DISPATCH_NOT_PICKED_UP. A refused request changes nothing.',
+        description: 'The assigned driver marks arrival at the destination warehouse for a picked_up_in_transit supplier pickup or customer return pickup (warehouse_return_pickup). Accepted only once per dispatch and never marks the goods as received: the dispatch stays picked_up_in_transit (Inventarios is told with dispatch.transfer.status_changed for a supplier pickup, and with dispatch.return_pickup.status_changed, status arrived, for a customer return pickup) until the matching inventory.receipt.confirmed arrives, which is what moves a customer return pickup to returned_to_warehouse. eventId makes retries idempotent: repeating the same eventId returns the original result, even after the receipt was confirmed; a new eventId after that is refused with DISPATCH_NOT_PICKED_UP. A refused request changes nothing.',
     })
     @ApiOkResponse({ type: ArrivedAtWarehouseResponseDto, description: 'The arrival was registered (or this eventId was already processed; the original result is returned).', headers: { [SETTINGS_VERSION_HEADER]: { description: 'Current operational settings version. Reload settings when this value changes.', schema: { type: 'integer' } } } })
     @ApiBadRequests({ validation: true, id: true, example: ['eventId must be a UUID v7'] })
