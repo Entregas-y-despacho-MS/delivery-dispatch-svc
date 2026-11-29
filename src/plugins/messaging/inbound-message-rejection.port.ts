@@ -1,6 +1,23 @@
 import type { MessageValidationError } from './envelope/message-validator.js';
 
-export type InboundRejectionReasonCode = 'schema_invalid' | 'unknown_warehouse' | 'invalid_pickup_window' | 'reserved_rma_prefix';
+/**
+ * Why an inbound message was rejected. Besides the schema, the business causes: the pickup (`unknown_warehouse`,
+ * `invalid_pickup_window`, `reserved_rma_prefix`) and the RMA authorization (ST-308.3): the decision names no request Dispatch
+ * knows (`unknown_authorization`, `unknown_rma`), its correlation is not unique (`ambiguous_correlation`,
+ * `correlated_rma_requires_v2`) or it contradicts what Inventory already decided (`authorization_already_rejected`,
+ * `authorization_already_approved`).
+ */
+export type InboundRejectionReasonCode =
+    | 'schema_invalid'
+    | 'unknown_warehouse'
+    | 'invalid_pickup_window'
+    | 'reserved_rma_prefix'
+    | 'unknown_authorization'
+    | 'unknown_rma'
+    | 'ambiguous_correlation'
+    | 'correlated_rma_requires_v2'
+    | 'authorization_already_rejected'
+    | 'authorization_already_approved';
 
 /**
  * Domain event (`emitAsync`) every adapter fires with the full notice once a rejection is recorded.

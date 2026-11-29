@@ -3,7 +3,11 @@ import { TypeOrmModule } from '@nestjs/typeorm';
 import { RmaSyncState } from './entities/rma-sync-state.entity.js';
 import { RmaSyncStatePort } from './ports/rma-sync-state.port.js';
 import { TypeOrmRmaSyncStateAdapter } from './repositories/typeorm-rma-sync-state.adapter.js';
+import { ComplaintCasesModule } from '../../dispatch/complaint-cases/complaint-cases.module.js';
 import { PickupOrderService } from './services/pickup-order.service.js';
+import { RmaAuthorizationRejectedConsumer } from './services/rma-authorization-rejected-consumer.service.js';
+import { RmaAuthorizationService } from './services/rma-authorization.service.js';
+import { RmaCancelledConsumer } from './services/rma-cancelled-consumer.service.js';
 import { RmaPickupConsumer } from './services/rma-pickup-consumer.service.js';
 
 /**
@@ -13,12 +17,15 @@ import { RmaPickupConsumer } from './services/rma-pickup-consumer.service.js';
  * comes from the global `InboundMessagesModule` (ST-72.4), already imported by `AppModule`.
  */
 @Module({
-    imports:   [TypeOrmModule.forFeature([RmaSyncState])],
+    imports:   [TypeOrmModule.forFeature([RmaSyncState]), ComplaintCasesModule],
     providers: [
         { provide: RmaSyncStatePort, useClass: TypeOrmRmaSyncStateAdapter },
         PickupOrderService,
+        RmaAuthorizationService,
         RmaPickupConsumer,
+        RmaAuthorizationRejectedConsumer,
+        RmaCancelledConsumer,
     ],
-    exports:   [PickupOrderService],
+    exports:   [PickupOrderService, RmaAuthorizationService],
 })
 export class RmaPickupIntakeModule {}

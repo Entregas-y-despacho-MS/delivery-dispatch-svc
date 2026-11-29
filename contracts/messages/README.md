@@ -149,7 +149,7 @@ responde se aplican los reintentos de «Publicación y entrega».
 | `no_return_required` | dictamen sin devolución | — |
 | `not_confirmed` | dictamen de reclamo no confirmado | — |
 | `authorization_pending` | dictamen `request_RMA` | — |
-| `authorization_approved` | `inventory.return.requested` v2 | `rmaId`; `pickupDispatchId` si ya existe |
+| `authorization_approved` | `inventory.return.requested` v2 | `rmaId`, `pickupDispatchId` (se emite solo con la primera aprobación; una versión posterior del RMA no genera otro aviso) |
 | `authorization_rejected` | `inventory.return.authorization_rejected` | `reasonCode` |
 | `pickup_planned` | el recojo quedó planificado | `rmaId`, `pickupDispatchId` |
 | `picked_up` | la devolución se retiró | `rmaId`, `pickupDispatchId` |
@@ -191,10 +191,10 @@ No hay interoperabilidad real confirmada con el Inventarios de otro equipo.
 | Tópico | Produce → consume | Versión | Si no se puede entregar o procesar | En el servicio |
 |---|---|---|---|---|
 | `dispatch.rma.authorization_requested` | Despachos → Inventarios | 1 y 2 | outbox | se emite en versión 2, con `complaintId` y `evidenceRefs` (ST-308.2); la 1 solo queda para mensajes ya encolados |
-| `inventory.return.requested` | Inventarios → Despachos | 1 y 2 | `inventory.return.requested.dead-letter` | se consume sin usar `authorizationRequestId` |
-| `inventory.return.authorization_rejected` | Inventarios → Despachos | 1 | `inventory.return.authorization_rejected.dead-letter` | sin consumidor |
+| `inventory.return.requested` | Inventarios → Despachos | 1 y 2 | `inventory.return.requested.dead-letter` | se consume (ST-308.3): la v2 se correlaciona con el reclamo por `authorizationRequestId` y crea la parada la primera vez; una `recordVersion` mayor actualiza esa misma parada (una parada en lote o en curso solo alerta al coordinador); la v1 solo sirve a RMA sin reclamo. Se rechaza al dead-letter la autorización desconocida o ya rechazada y la correlación ambigua |
+| `inventory.return.authorization_rejected` | Inventarios → Despachos | 1 | `inventory.return.authorization_rejected.dead-letter` | se consume (ST-308.3): guarda el rechazo en el reclamo y avisa a CRM; nunca crea recojo. Una solicitud desconocida o ya aprobada va al dead-letter; una versión repetida o atrasada no cambia nada |
 | `dispatch.return_authorization.cancel_requested` | Despachos → Inventarios | 1 | outbox | sin emisor |
-| `inventory.return.cancelled` | Inventarios → Despachos | 1 | `inventory.return.cancelled.dead-letter` | sin consumidor |
+| `inventory.return.cancelled` | Inventarios → Despachos | 1 | `inventory.return.cancelled.dead-letter` | se consume (ST-308.3): cancela la parada solo si sigue en `pickup_scheduled` o `address_review` y sin lote de ruta (si no, alerta al coordinador), marca el reclamo como cancelado y avisa a CRM. Comparte la secuencia de `recordVersion` de `inventory.return.requested`. Un RMA sin parada va al dead-letter |
 | `dispatch.return_pickup.status_changed` | Despachos → Inventarios | 1 | outbox | sin emisor |
 | `dispatch.return_pickup.exception_reported` | Despachos → Inventarios | 1 | outbox | sin emisor |
 | `inventory.receipt.confirmed` | Inventarios → Despachos | 1 | `inventory.receipt.confirmed.dead-letter` | se consume |
