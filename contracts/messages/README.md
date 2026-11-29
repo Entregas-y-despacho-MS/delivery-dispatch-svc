@@ -156,14 +156,15 @@ responde se aplican los reintentos de «Publicación y entrega».
 | `authorization_approved`, `authorization_rejected`, `pickup_cancelled` | `RmaAuthorizationService` (ST-308.3) | al aplicar la decisión de Inventarios |
 | `pickup_planned` | `RouteBatchFinalApprovalService` | cuando el coordinador confirma la ruta que incluye el recojo (pasa de `pickup_scheduled` a `assigned`) |
 | `picked_up` | `ReturnPickupService.registerCollection` | cuando el chofer registra el retiro; `changedAt` es el instante del dispositivo |
-| `pickup_failed` | `DispatchStatusService` | cuando el chofer marca `not_delivered` un recojo de reclamo |
+| `pickup_failed` | `DispatchIncidentsAppService` (incidencia, con causal) o `DispatchStatusService` (`not_delivered`, sin causal) | cuando el chofer reporta una incidencia en un recojo de reclamo en tránsito, o lo marca `not_delivered`; las dos rutas se excluyen (cada una saca al recojo de `in_transit`), así que sale un solo aviso |
 | `receipt_complete`, `receipt_with_differences`, `receipt_rejected` | `WarehouseReceiptIntakeService` | al aplicar `inventory.receipt.confirmed` de un RMA con reclamo; `changedAt` es `receivedAt` |
 
 - **Un recojo que no viene de un reclamo** (un RMA anterior al flujo con caso) no genera avisos: solo se publican los de un RMA
   con autorización `approved`. Una recepción repetida, una corrección, una huérfana o la de una orden de compra tampoco.
-- **`reasonCode` de `pickup_failed`.** El cambio de estado del chofer no trae causal: se usa la del último incidente que ya
-  registró para ese recojo, con los guiones como guion bajo (`INC-CUST-ABSENT` → `INC_CUST_ABSENT`); si aún no hay incidente (puede
-  sincronizarse después) o su código no cumple el patrón del contrato, `PICKUP_NOT_COLLECTED`. El aviso no se corrige después.
+- **`reasonCode` de `pickup_failed`.** La incidencia (`POST /dispatches/:id/incidents`, la del formulario de la app) es la que
+  lleva causal: se usa su código con los guiones como guion bajo (`INC-CUST-ABSENT` → `INC_CUST_ABSENT`) y `changedAt` es el
+  instante del dispositivo. Un `not_delivered` directo no trae causal: se toma la del último incidente del recojo si lo hubiera y,
+  si no, `PICKUP_NOT_COLLECTED` (también cuando el código no cumple el patrón del contrato). El aviso no se corrige después.
 - **Orden de bloqueo.** Todo flujo que informa a CRM bloquea primero la fila del caso y luego la ruta y el despacho, el mismo
   orden de los consumidores de ST-308.3, para evitar abrazos mortales. La única excepción es un recojo que entra al lote
   después de que la aprobación final leyó los casos: su caso se bloquea sin esperar (`NOWAIT`) y, si alguien lo tiene, la
@@ -181,7 +182,7 @@ responde se aplican los reintentos de «Publicación y entrega».
 | `authorization_rejected` | `inventory.return.authorization_rejected` | `reasonCode` |
 | `pickup_planned` | el recojo quedó planificado (la ruta que lo incluye se confirmó) | `rmaId`, `pickupDispatchId` |
 | `picked_up` | la devolución se retiró | `rmaId`, `pickupDispatchId` |
-| `pickup_failed` | el retiro no se pudo hacer | `rmaId`, `pickupDispatchId`, `reasonCode` (la del último incidente del recojo o `PICKUP_NOT_COLLECTED`) |
+| `pickup_failed` | el retiro no se pudo hacer | `rmaId`, `pickupDispatchId`, `reasonCode` (la de la incidencia reportada, o `PICKUP_NOT_COLLECTED` si el chofer marcó `not_delivered`) |
 | `pickup_cancelled` | `inventory.return.cancelled` aplicado | `rmaId`, `pickupDispatchId`, `reasonCode` |
 | `receipt_complete` | `inventory.receipt.confirmed` con `complete` | `rmaId`, `receiptId`; `pickupDispatchId` si está correlacionado |
 | `receipt_with_differences` | … con `with_differences` | igual |

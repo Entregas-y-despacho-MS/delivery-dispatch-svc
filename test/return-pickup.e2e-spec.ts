@@ -242,18 +242,38 @@ describe('Customer return pickup: POST /dispatches/:id/return-pickup and /arrive
             expect(updates[0].data).toMatchObject({ status: 'pickup_failed', pickupDispatchId: id, reasonCode: 'PICKUP_NOT_COLLECTED' });
         });
 
-        it('pickup_failed carries the code of the incident the driver already reported', async () => {
+        it('an incident the driver reports queues pickup_failed with its coded reason, once even if repeated', async () => {
             const id = await pickup();
             const { crmCaseId } = await withComplaint(id);
-            await db.query(
-                `INSERT INTO dispatch_incidents (dispatch_incident_id, dispatch_id, incident_reason_id)
-                 VALUES ($1, $2, (SELECT incident_reason_id FROM incident_reasons WHERE code = 'INC-CUST-ABSENT' AND deleted_at IS NULL))`,
-                [uuidv7(), id],
-            );
+            const incident = {
+                incidentId: uuidv7(), reasonCode: 'INC-CUST-ABSENT', observations: 'The customer was not at the address.',
+                occurredAt: new Date(Date.now() - 60_000).toISOString(), lat: gps.lat, lng: gps.lng,
+                evidenceId: await insertEvidence(id, 'photo', 'https://files.test/absent.jpg'),
+            };
 
-            await patchStatus(id, statusBody('not_delivered'));
+            const first = await post(`/dispatches/${id}/incidents`, incident);
+            const replay = await post(`/dispatches/${id}/incidents`, incident);
 
-            expect((await crmUpdates(crmCaseId))[0].data).toMatchObject({ status: 'pickup_failed', reasonCode: 'INC_CUST_ABSENT' });
+            expect(first.status).toBe(201);
+            expect(replay.status).toBe(200);
+            expect(await status(id)).toBe('incident');
+            const updates = await crmUpdates(crmCaseId);
+            expect(updates).toHaveLength(1);
+            expect(updates[0].data).toMatchObject({ status: 'pickup_failed', pickupDispatchId: id, reasonCode: 'INC_CUST_ABSENT' });
+            expect(new Date(updates[0].data['changedAt'] as string).getTime()).toBe(new Date(incident.occurredAt).getTime());
+        });
+
+        it('an incident on a pickup that does not come from a complaint queues nothing', async () => {
+            const id = await pickup();
+
+            const response = await post(`/dispatches/${id}/incidents`, {
+                incidentId: uuidv7(), reasonCode: 'INC-CUST-ABSENT', observations: 'The customer was not at the address.',
+                occurredAt: new Date(Date.now() - 60_000).toISOString(), lat: gps.lat, lng: gps.lng,
+                evidenceId: await insertEvidence(id, 'photo', 'https://files.test/absent.jpg'),
+            });
+
+            expect(response.status).toBe(201);
+            expect(await db.query(`SELECT 1 FROM outbound_messages WHERE type = 'dispatch.delivery_complaint.updated' AND payload->'data'->>'pickupDispatchId' = $1`, [String(id)])).toHaveLength(0);
         });
 
         it('starting the stop tells CRM nothing: only the collection and the failure are reported', async () => {

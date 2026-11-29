@@ -12,7 +12,9 @@ const dto = {
     evidenceId: '01933b6e-7f2a-7c3d-9a1b-2f8e6c4d5a11',
 };
 
-function setup(options: { existing?: unknown; reason?: unknown; evidence?: unknown; status?: string; driverId?: number } = {}) {
+const returnCase = { complaintId: 5, crmCaseId: 'CRM-5', caseVersion: 2, dispatchId: 9, rmaId: 'RMA-1' };
+
+function setup(options: { existing?: unknown; reason?: unknown; evidence?: unknown; status?: string; driverId?: number; complaint?: unknown } = {}) {
     const queries: string[] = [];
     let committed = false;
     const manager = {
@@ -41,8 +43,17 @@ function setup(options: { existing?: unknown; reason?: unknown; evidence?: unkno
     const evidences = { findById: vi.fn(async () => ('evidence' in options ? options.evidence : { id: dto.evidenceId, dispatchId: 10, type: 'photo', fileUrl: 'https://files.test/photo.jpg' })) };
     const dispatchEvents = { create: vi.fn(async () => ({})) };
     const events = { emit: vi.fn(() => { expect(committed).toBe(true); }) };
-    const service = new DispatchIncidentsAppService(dataSource as never, incidents as never, evidences as never, dispatchEvents as never, events as never);
-    return { service, manager, incidents, evidences, dispatchEvents, events, dataSource, queries };
+    const order: string[] = [];
+    const returnUpdates = {
+        lockCaseOfPickup: vi.fn(async () => { order.push('case'); return options.complaint ?? null; }),
+        notify: vi.fn(async () => { order.push('notify'); }),
+    };
+    manager.query.mockImplementation(((impl) => async (sql: string) => {
+        if (sql.includes('FROM route_batches WHERE')) order.push('route');
+        return await impl(sql);
+    })(manager.query.getMockImplementation()!));
+    const service = new DispatchIncidentsAppService(dataSource as never, incidents as never, evidences as never, dispatchEvents as never, events as never, returnUpdates as never);
+    return { service, manager, incidents, evidences, dispatchEvents, events, dataSource, queries, returnUpdates, order };
 }
 
 describe('DispatchIncidentsAppService', () => {
@@ -124,6 +135,29 @@ describe('DispatchIncidentsAppService', () => {
         expect(ctx.evidences.findById).not.toHaveBeenCalled();
         const dispatchUpdate = ctx.queries.find((sql) => sql.includes('UPDATE dispatches'))!;
         expect(dispatchUpdate).not.toMatch(/promise|attempt/i);
+    });
+
+    it('tells CRM a return pickup failed, with the contract form of the reason, after locking the case before the route', async () => {
+        const ctx = setup({ complaint: returnCase });
+
+        await ctx.service.report(10, 42, dto);
+
+        expect(ctx.order).toEqual(['case', 'route', 'notify']);
+        expect(ctx.returnUpdates.lockCaseOfPickup).toHaveBeenCalledWith(expect.any(Object), 10);
+        expect(ctx.returnUpdates.notify).toHaveBeenCalledWith(
+            expect.any(Object), returnCase, 'pickup_failed', new Date(dto.occurredAt),
+            { pickupDispatchId: 10, reasonCode: 'INC_CUST_ABSENT' },
+        );
+    });
+
+    it('does not notify CRM for a dispatch that is not a complaint pickup, nor for a replay', async () => {
+        const plain = setup();
+        await plain.service.report(10, 42, dto);
+        expect(plain.returnUpdates.notify).not.toHaveBeenCalled();
+
+        const replay = setup({ complaint: returnCase, existing: { dispatch_id: 10, reason_code: dto.reasonCode, description: dto.observations, created_at: new Date(dto.occurredAt), metadata: { lat: dto.lat, lng: dto.lng, evidenceId: dto.evidenceId } } });
+        await replay.service.report(10, 42, dto);
+        expect(replay.returnUpdates.notify).not.toHaveBeenCalled();
     });
 
     it('rejects a report unless the dispatch is in transit', async () => {

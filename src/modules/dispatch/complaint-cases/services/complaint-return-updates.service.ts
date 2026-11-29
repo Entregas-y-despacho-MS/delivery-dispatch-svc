@@ -129,8 +129,7 @@ export class ComplaintReturnUpdatesService {
               LIMIT 1`,
             [pickupDispatchId],
         );
-        const normalized = row?.code.replace(/-/g, '_').toUpperCase();
-        return normalized !== undefined && REASON_CODE_PATTERN.test(normalized) ? normalized : GENERIC_PICKUP_FAILURE_REASON;
+        return toPickupFailureReasonCode(row?.code);
     }
 
     /**
@@ -153,6 +152,15 @@ export class ComplaintReturnUpdatesService {
             { rmaId: complaint.rmaId, ...extras },
         );
     }
+}
+
+/**
+ * Catalog code of an incident reason (`INC-CUST-ABSENT`) in the shape of the contract (`INC_CUST_ABSENT`); the generic
+ * `PICKUP_NOT_COLLECTED` when there is none or it does not fit the pattern.
+ */
+export function toPickupFailureReasonCode(code: string | undefined): string {
+    const normalized = code?.replace(/-/g, '_').toUpperCase();
+    return normalized !== undefined && REASON_CODE_PATTERN.test(normalized) ? normalized : GENERIC_PICKUP_FAILURE_REASON;
 }
 
 function toReturnCase(row: ReturnCaseRow): ReturnCase {

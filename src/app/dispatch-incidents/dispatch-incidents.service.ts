@@ -5,6 +5,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import { DeliveryEvidencesService } from '../../modules/dispatch/delivery-evidences/services/delivery-evidences.service.js';
 import { DispatchEventsService } from '../../modules/dispatch/dispatch-events/services/dispatch-events.service.js';
 import { DispatchIncidentsService } from '../../modules/dispatch/dispatch-incidents/services/dispatch-incidents.service.js';
+import { ComplaintReturnUpdatesService, toPickupFailureReasonCode } from '../../modules/dispatch/complaint-cases/services/complaint-return-updates.service.js';
 import { DispatchNotFoundException } from '../../modules/dispatch/dispatches/exceptions/dispatch-not-found.exception.js';
 import { IncidentReasonNotFoundException } from '../../modules/catalog/incident-reasons/exceptions/incident-reason-not-found.exception.js';
 import { DispatchIncidentResponseDto } from './dto/dispatch-incident-response.dto.js';
@@ -30,6 +31,7 @@ export class DispatchIncidentsAppService {
         private readonly evidences: DeliveryEvidencesService,
         private readonly dispatchEvents: DispatchEventsService,
         private readonly events: EventEmitter2,
+        private readonly returnUpdates: ComplaintReturnUpdatesService,
     ) {}
 
     async report(dispatchId: number, driverId: number, dto: CreateDispatchIncidentDto): Promise<{ incident: DispatchIncidentResponseDto; created: boolean }> {
@@ -54,7 +56,8 @@ export class DispatchIncidentsAppService {
         if (!identity) throw new DispatchNotFoundException();
         if (identity.route_batch_id === null) throw new ForbiddenException({ message: 'Dispatch is not assigned to your route.', error: 'INSUFFICIENT_PERMISSIONS' });
 
-        // Match the lock order used by the driver status endpoint to avoid route/dispatch deadlocks.
+        // Lock order case -> route -> dispatch, as everywhere else (ST-299.3). `null` when the dispatch is not a return pickup of a complaint.
+        const complaint = await this.returnUpdates.lockCaseOfPickup(manager, dispatchId);
         const [route]: RouteIdentity[] = await manager.query(
             'SELECT route_batch_id, driver_id FROM route_batches WHERE route_batch_id = $1 FOR UPDATE',
             [identity.route_batch_id],
@@ -132,6 +135,13 @@ export class DispatchIncidentsAppService {
                 ...(dto.evidenceId && { evidenceId: dto.evidenceId }), reportedAt: reportedAt.toISOString(),
             },
         }, { manager });
+        // The incident is what closes a failed pickup attempt (the status endpoint cannot, the dispatch is no longer in transit):
+        // CRM learns of it here, with the coded cause. A repeated incidentId returned above, so this runs once per incident.
+        if (complaint) {
+            await this.returnUpdates.notify(manager, complaint, 'pickup_failed', occurredAt, {
+                pickupDispatchId: dispatchId, reasonCode: toPickupFailureReasonCode(reason.code),
+            });
+        }
 
         const response = this.toResponse(dispatchId, dto.incidentId, reason.code, reportedAt, {
             occurredAt: occurredAt.toISOString(), lat: dto.lat, lng: dto.lng,
