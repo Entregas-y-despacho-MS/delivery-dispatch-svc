@@ -232,6 +232,84 @@ describe.skipIf(!PORT)('return updates of a complaint against PostgreSQL (ST-299
         expect((await updatesOf(fx.crmCaseId)).map((u) => u.record_version)).toEqual([1, 2, 3]);
     });
 
+    it('locks, in one read, the cases of every return pickup of a batch, by pickup, and only the approved ones', async () => {
+        const first = await newReturn();
+        const second = await newReturn();
+        const cancelled = await newReturn({ authorizationStatus: 'cancelled' });
+        const elsewhere = await newReturn();
+        await dataSource.query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = ANY($2::int[])`, [batchId, [first.pickupId, second.pickupId, cancelled.pickupId]]);
+
+        const cases = await inTransaction((manager) => service.lockCasesOfBatchPickups(manager, batchId));
+
+        expect([...cases.keys()].sort((a, b) => a - b)).toEqual([first.pickupId, second.pickupId].sort((a, b) => a - b));
+        expect(cases.get(first.pickupId)).toMatchObject({ complaintId: first.complaintId, rmaId: first.rmaId });
+        expect(cases.has(elsewhere.pickupId)).toBe(false);
+        expect(cases.has(cancelled.pickupId)).toBe(false);
+    });
+
+    it('holds the cases of the batch until the transaction ends', async () => {
+        const fx = await newReturn();
+        await dataSource.query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = $2`, [batchId, fx.pickupId]);
+        const holder = dataSource.createQueryRunner();
+        const other = dataSource.createQueryRunner();
+        await holder.connect();
+        await other.connect();
+        try {
+            await holder.startTransaction();
+            await service.lockCasesOfBatchPickups(holder.manager, batchId);
+            await other.startTransaction();
+            await expect(
+                other.query(`SELECT 1 FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1 FOR UPDATE NOWAIT`, [fx.complaintId]),
+            ).rejects.toMatchObject({ code: '55P03' });
+            await other.rollbackTransaction();
+            await holder.rollbackTransaction();
+        } finally {
+            await holder.release();
+            await other.release();
+        }
+    });
+
+    describe('the reason of a pickup that could not be collected', () => {
+        const incidentCodes: string[] = [];
+        const addIncident = async (dispatchId: number, code: string, createdAt: string) => {
+            const [reason] = (await dataSource.query(
+                `INSERT INTO incident_reasons (code, name) VALUES ($1, $2) RETURNING incident_reason_id`,
+                [code, `IT reason ${code}`],
+            )) as { incident_reason_id: number }[];
+            incidentCodes.push(code);
+            await dataSource.query(
+                `INSERT INTO dispatch_incidents (dispatch_incident_id, dispatch_id, incident_reason_id, created_at) VALUES ($1, $2, $3, $4)`,
+                [randomUUID(), dispatchId, reason.incident_reason_id, createdAt],
+            );
+        };
+        afterEach(async () => {
+            await dataSource.query(`DELETE FROM dispatch_incidents WHERE incident_reason_id IN (SELECT incident_reason_id FROM incident_reasons WHERE code = ANY($1::text[]))`, [incidentCodes]);
+            await dataSource.query(`DELETE FROM incident_reasons WHERE code = ANY($1::text[]) AND name LIKE 'IT reason %'`, [incidentCodes]);
+            incidentCodes.length = 0;
+        });
+
+        it('is the code of the latest incident, in the shape of the contract', async () => {
+            const fx = await newReturn();
+            await addIncident(fx.pickupId, `IT-OLD-${RUN}`, '2026-11-29T10:00:00Z');
+            await addIncident(fx.pickupId, `IT-ABSENT-${RUN}`, '2026-11-29T11:00:00Z');
+
+            expect(await inTransaction((manager) => service.pickupFailureReason(manager, fx.pickupId))).toBe(`IT_ABSENT_${RUN.toUpperCase()}`);
+        });
+
+        it('is the generic one when no incident has reached Dispatch yet', async () => {
+            const fx = await newReturn();
+
+            expect(await inTransaction((manager) => service.pickupFailureReason(manager, fx.pickupId))).toBe('PICKUP_NOT_COLLECTED');
+        });
+
+        it('is the generic one when the code of the incident does not fit the contract', async () => {
+            const fx = await newReturn();
+            await addIncident(fx.pickupId, 'Z', '2026-11-29T10:00:00Z');
+
+            expect(await inTransaction((manager) => service.pickupFailureReason(manager, fx.pickupId))).toBe('PICKUP_NOT_COLLECTED');
+        });
+    });
+
     it('leaves no update behind when the change rolls back after queuing it', async () => {
         const fx = await newReturn();
 

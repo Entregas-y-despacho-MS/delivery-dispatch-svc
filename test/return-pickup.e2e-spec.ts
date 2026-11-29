@@ -44,6 +44,31 @@ describe('Customer return pickup: POST /dispatches/:id/return-pickup and /arrive
         return id;
     }
 
+    /**
+     * ST-299.3: the pickup belongs to an approved RMA of a complaint case (what ST-308.3 leaves), so the driver's events reach CRM.
+     * The claimed dispatch only has to exist: the pickup itself serves.
+     */
+    async function withComplaint(pickupId: number): Promise<{ crmCaseId: string; complaintId: number }> {
+        const [{ source_order_ref: rmaId }] = await db.query('SELECT source_order_ref FROM dispatches WHERE dispatch_id=$1', [pickupId]);
+        const crmCaseId = `CRM-${tag}-${pickupId}`;
+        const [{ delivery_complaint_case_id: complaintId }] = await db.query(
+            `INSERT INTO delivery_complaint_cases (
+                message_id, source, crm_case_id, case_version, dispatch_id, reason_code, affected_items, opened_at,
+                investigation_status, assigned_user_id, assigned_at, investigation_started_at, verdict, decision_reason,
+                decided_by_user_id, decided_at, authorization_request_id, rma_id, authorization_status, authorization_decided_at
+             ) VALUES (gen_random_uuid(), 'crm', $1, 2, $2, 'DAMAGED_ITEM', '[{"itemCode":"SKU-1","quantity":1}]'::jsonb, NOW(),
+                'decided', $3, NOW(), NOW(), 'request_RMA', 'confirmed damage', $3, NOW(), gen_random_uuid()::text, $4, 'approved', NOW())
+             RETURNING delivery_complaint_case_id`,
+            [crmCaseId, pickupId, users.driver, rmaId],
+        );
+        return { crmCaseId, complaintId };
+    }
+    const crmUpdates = (crmCaseId: string) => db.query(
+        `SELECT record_version, status, payload->'data' AS data FROM outbound_messages
+          WHERE type = 'dispatch.delivery_complaint.updated' AND crm_case_id = $1 ORDER BY record_version`,
+        [crmCaseId],
+    ) as Promise<{ record_version: number; status: string; data: Record<string, unknown> }[]>;
+
     async function insertEvidence(dispatchId: number, type: string, fileUrl: string): Promise<string> {
         const evidenceId = uuidv7();
         evidenceIds.push(evidenceId);
@@ -97,6 +122,8 @@ describe('Customer return pickup: POST /dispatches/:id/return-pickup and /arrive
         if (db?.isInitialized) await withEventPurge(db, { dispatchRefs: [`${tag}%`], routeBatchIds: batchIds, userNames: [`e2e_st802_%_${run}`] }, async (manager) => {
             await manager.query('DELETE FROM delivery_evidences WHERE delivery_evidence_id = ANY($1::uuid[])', [evidenceIds]);
             await manager.query('DELETE FROM outbound_messages WHERE payload->\'data\'->>\'salesOrderId\' LIKE $1', [`${tag}%`]);
+            await manager.query('DELETE FROM outbound_messages WHERE crm_case_id LIKE $1', [`CRM-${tag}-%`]);
+            await manager.query('DELETE FROM delivery_complaint_cases WHERE crm_case_id LIKE $1', [`CRM-${tag}-%`]);
             await manager.query('DELETE FROM dispatches WHERE source_order_ref LIKE $1', [`${tag}%`]);
             await manager.query('DELETE FROM route_batches WHERE route_batch_id = ANY($1::int[])', [batchIds]);
             await manager.query('DELETE FROM users WHERE username LIKE $1', [`e2e_st802_%_${run}`]);
@@ -151,6 +178,93 @@ describe('Customer return pickup: POST /dispatches/:id/return-pickup and /arrive
         expect(replay.status).toBe(200);
         expect(replay.body).toEqual(response.body);
         expect((await db.query('SELECT count(*)::int AS count FROM dispatch_events WHERE dispatch_id=$1', [id]))[0].count).toBe(1);
+    });
+
+    describe('tells CRM how the return advances (ST-299.3)', () => {
+        const collect = async (id: number, extra: Record<string, unknown> = {}) => {
+            const photoId = await insertEvidence(id, 'photo', 'https://files.test/p.jpg');
+            const signatureId = await insertEvidence(id, 'signature', 'https://files.test/s.png');
+            const payload = body(photoId, signatureId, extra);
+            return { payload, response: await post(`/dispatches/${id}/return-pickup`, payload) };
+        };
+
+        it('the collection queues one picked_up update with the RMA and the pickup, and a replay queues nothing more', async () => {
+            const id = await pickup();
+            const { crmCaseId } = await withComplaint(id);
+            const [{ source_order_ref: rmaId }] = await db.query('SELECT source_order_ref FROM dispatches WHERE dispatch_id=$1', [id]);
+
+            const { payload, response } = await collect(id);
+            const replay = await post(`/dispatches/${id}/return-pickup`, payload);
+
+            expect(response.status).toBe(200);
+            expect(replay.status).toBe(200);
+            const updates = await crmUpdates(crmCaseId);
+            expect(updates).toHaveLength(1);
+            expect(updates[0]).toMatchObject({ record_version: 1, status: 'pending' });
+            expect(updates[0].data).toMatchObject({ crmCaseId, status: 'picked_up', rmaId, pickupDispatchId: id, caseVersion: 2, recordVersion: 1 });
+            expect(JSON.stringify(updates[0].data)).not.toContain('https://files.test');
+            // The event of the collection is backdated to the instant of the device; the update reports that same instant.
+            expect(new Date(updates[0].data['changedAt'] as string).getTime()).toBe(new Date(payload.occurredAt).getTime());
+        });
+
+        it('a pickup that does not come from a complaint queues nothing', async () => {
+            const id = await pickup();
+
+            const { response } = await collect(id);
+
+            expect(response.status).toBe(200);
+            expect(await db.query(`SELECT 1 FROM outbound_messages WHERE type = 'dispatch.delivery_complaint.updated' AND payload->'data'->>'pickupDispatchId' = $1`, [String(id)])).toHaveLength(0);
+        });
+
+        it('a collection that is refused queues nothing and spends no version', async () => {
+            const id = await pickup();
+            const { crmCaseId, complaintId } = await withComplaint(id);
+
+            const refused = await post(`/dispatches/${id}/return-pickup`, body(uuidv7(), uuidv7()));
+
+            expect(refused.status).toBe(422);
+            expect(await crmUpdates(crmCaseId)).toHaveLength(0);
+            expect((await db.query('SELECT outbound_record_version AS v FROM delivery_complaint_cases WHERE delivery_complaint_case_id=$1', [complaintId]))[0].v).toBe(0);
+        });
+
+        it('a pickup the driver could not complete queues pickup_failed with a generic reason, once', async () => {
+            const id = await pickup();
+            const { crmCaseId } = await withComplaint(id);
+            const failed = statusBody('not_delivered');
+
+            const first = await patchStatus(id, failed);
+            const replay = await patchStatus(id, failed);
+
+            expect(first.status).toBe(200);
+            expect(replay.status).toBe(200);
+            const updates = await crmUpdates(crmCaseId);
+            expect(updates).toHaveLength(1);
+            expect(updates[0].data).toMatchObject({ status: 'pickup_failed', pickupDispatchId: id, reasonCode: 'PICKUP_NOT_COLLECTED' });
+        });
+
+        it('pickup_failed carries the code of the incident the driver already reported', async () => {
+            const id = await pickup();
+            const { crmCaseId } = await withComplaint(id);
+            await db.query(
+                `INSERT INTO dispatch_incidents (dispatch_incident_id, dispatch_id, incident_reason_id)
+                 VALUES ($1, $2, (SELECT incident_reason_id FROM incident_reasons WHERE code = 'INC-CUST-ABSENT' AND deleted_at IS NULL))`,
+                [uuidv7(), id],
+            );
+
+            await patchStatus(id, statusBody('not_delivered'));
+
+            expect((await crmUpdates(crmCaseId))[0].data).toMatchObject({ status: 'pickup_failed', reasonCode: 'INC_CUST_ABSENT' });
+        });
+
+        it('starting the stop tells CRM nothing: only the collection and the failure are reported', async () => {
+            const id = await pickup('out_for_delivery');
+            const { crmCaseId } = await withComplaint(id);
+
+            const started = await patchStatus(id, statusBody('in_transit'));
+
+            expect(started.status).toBe(200);
+            expect(await crmUpdates(crmCaseId)).toHaveLength(0);
+        });
     });
 
     it('accepts an incomplete checklist when observations are given', async () => {

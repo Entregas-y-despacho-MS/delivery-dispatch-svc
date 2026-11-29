@@ -57,6 +57,61 @@ describe('ComplaintReturnUpdatesService.lockCaseOfRma', () => {
     });
 });
 
+describe('ComplaintReturnUpdatesService.lockCasesOfBatchPickups', () => {
+    it('locks the cases of the pickups of the batch in the order of their ids and answers them by pickup', async () => {
+        const { service, manager } = setup([
+            { ...ROW, pickup_dispatch_id: 913 },
+            { ...ROW, complaint_id: 58, crm_case_id: 'CRM-2', rma_id: 'RMA-2', pickup_dispatch_id: 914 },
+        ]);
+
+        const cases = await service.lockCasesOfBatchPickups(manager as never, 12);
+
+        expect([...cases.keys()]).toEqual([913, 914]);
+        expect(cases.get(913)).toEqual(RETURN_CASE);
+        expect(cases.get(914)).toMatchObject({ complaintId: 58, crmCaseId: 'CRM-2', rmaId: 'RMA-2' });
+        const [sql, params] = manager.query.mock.calls[0] as unknown as [string, unknown[]];
+        expect(sql).toContain('FOR UPDATE OF c');
+        expect(sql).toContain('ORDER BY c.delivery_complaint_case_id');
+        expect(sql).toContain("c.authorization_status = 'approved'");
+        expect(params).toEqual([12, 'warehouse_return_pickup']);
+    });
+
+    it('answers an empty map for a batch without pickups of a complaint', async () => {
+        const { service, manager } = setup([]);
+
+        expect((await service.lockCasesOfBatchPickups(manager as never, 12)).size).toBe(0);
+    });
+});
+
+describe('ComplaintReturnUpdatesService.pickupFailureReason', () => {
+    it.each([
+        ['INC-CUST-ABSENT', 'INC_CUST_ABSENT'],
+        ['inc-addr-invalid', 'INC_ADDR_INVALID'],
+        ['ALREADY_OK', 'ALREADY_OK'],
+    ])('turns the code of the latest incident %s into %s', async (code, expected) => {
+        const { service, manager } = setup([{ code }]);
+
+        await expect(service.pickupFailureReason(manager as never, 913)).resolves.toBe(expected);
+
+        const [sql, params] = manager.query.mock.calls[0] as unknown as [string, unknown[]];
+        expect(sql).toContain('ORDER BY i.created_at DESC');
+        expect(sql).toContain('LIMIT 1');
+        expect(params).toEqual([913]);
+    });
+
+    it.each([
+        ['no incident yet', []],
+        ['a code that is too short for the contract', [{ code: 'Z' }]],
+        ['a code that starts with a digit', [{ code: '1-ABSENT' }]],
+        ['a code with characters the contract does not allow', [{ code: 'INC.ABSENT' }]],
+        ['a code longer than the contract allows', [{ code: `INC-${'A'.repeat(40)}` }]],
+    ])('answers the generic reason for %s', async (_name, rows) => {
+        const { service, manager } = setup(rows);
+
+        await expect(service.pickupFailureReason(manager as never, 913)).resolves.toBe('PICKUP_NOT_COLLECTED');
+    });
+});
+
 describe('ComplaintReturnUpdatesService.notify', () => {
     it('queues the update of the case with the RMA, in the transaction it receives', async () => {
         const { service, manager, updates } = setup();

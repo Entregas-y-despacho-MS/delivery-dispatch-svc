@@ -17,6 +17,7 @@ import { DispatchStatusResponseDto } from '../dto/dispatch-status-response.dto.j
 import { UpdateDispatchStatusDto } from '../dto/update-dispatch-status.dto.js';
 import { assertDriverDispatchTransition } from '../domain/dispatch-status-transition.js';
 import { DISPATCH_STATUS_CHANGED_EVENT, DispatchStatusChangedEvent } from '../dispatch-status-changed.event.js';
+import { ComplaintReturnUpdatesService } from '../../../modules/dispatch/complaint-cases/services/complaint-return-updates.service.js';
 import { DispatchStatusPublicationService } from '../../../modules/dispatch/dispatch-status-publication/dispatch-status-publication.service.js';
 import { RouteBatchClosingService } from '../../route-batch-closing/services/route-batch-closing.service.js';
 import { PUBLISHED_DELIVERY_OUTCOME_STATUSES } from '../../../modules/dispatch/dispatch-status-publication/dispatch-status-message.js';
@@ -60,6 +61,7 @@ function orderEventAction(status: string): OrderDispatchAction | null {
     return null;
 }
 
+const RETURN_PICKUP_TYPE = 'warehouse_return_pickup';
 const MAX_FUTURE_MS = 60 * 60 * 1000;
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
@@ -73,6 +75,7 @@ export class DispatchStatusService {
         private readonly statusPublication: DispatchStatusPublicationService,
         private readonly batchClosing: RouteBatchClosingService,
         private readonly orderEvents: OrderDispatchEventsService,
+        private readonly complaintUpdates: ComplaintReturnUpdatesService,
     ) {}
 
     async update(dispatchId: number, dto: UpdateDispatchStatusDto, driverId: number): Promise<DispatchStatusResponseDto> {
@@ -84,12 +87,18 @@ export class DispatchStatusService {
     }
 
     private async applyTransition(manager: EntityManager, dispatchId: number, dto: UpdateDispatchStatusDto, driverId: number): Promise<TransitionResult> {
-        const [identity]: { route_batch_id: number | null }[] = await manager.query(
-            'SELECT route_batch_id FROM dispatches WHERE dispatch_id = $1',
+        const [identity]: { route_batch_id: number | null; dispatch_type: string }[] = await manager.query(
+            `SELECT d.route_batch_id, t.name AS dispatch_type
+               FROM dispatches d JOIN dispatch_types t ON t.dispatch_type_id = d.dispatch_type_id
+              WHERE d.dispatch_id = $1`,
             [dispatchId],
         );
         if (!identity) throw new DispatchNotFoundException();
         if (identity.route_batch_id === null) throw new ForbiddenException({ message: 'Dispatch is not assigned to your route.', error: 'INSUFFICIENT_PERMISSIONS' });
+
+        // ST-299.3: the case of the RMA of a return pickup is locked before the batch and the dispatch (the order of the
+        // consumers of ST-308.3), so a failed pickup can be told to CRM without risking a deadlock. Null for any other dispatch.
+        const complaint = identity.dispatch_type === RETURN_PICKUP_TYPE ? await this.complaintUpdates.lockCaseOfPickup(manager, dispatchId) : null;
 
         // Locking the batch serializes transitions across its stops, so two concurrent requests
         // cannot make two dispatches `in_transit` at the same time.
@@ -198,6 +207,12 @@ export class DispatchStatusService {
              SELECT updated_at FROM updated`,
             [target.dispatch_status_id, dispatchId, isTerminalDispatchStatus(dto.status) ? occurredAt : null],
         );
+        // A return pickup the driver could not complete (`not_delivered`): CRM hears it once, in this same transaction. The reason is
+        // the code of the latest incident of the pickup, or a generic one when none has reached Dispatch yet.
+        if (complaint && dto.status === DispatchStatusEnum.NOT_DELIVERED) {
+            const reasonCode = await this.complaintUpdates.pickupFailureReason(manager, dispatchId);
+            await this.complaintUpdates.notify(manager, complaint, 'pickup_failed', occurredAt, { pickupDispatchId: dispatchId, reasonCode });
+        }
         const outboundRecordVersion = dispatch.status === dto.status || !PUBLISHED_DELIVERY_OUTCOME_STATUSES.includes(dto.status)
             ? null
             : await this.statusPublication.publish(manager, {

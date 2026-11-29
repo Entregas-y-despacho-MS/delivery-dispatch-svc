@@ -5,6 +5,7 @@ import { DispatchEventsService } from '../../modules/dispatch/dispatch-events/se
 import { ORDER_DISPATCH_ACTIONS } from '../../modules/audit/order-dispatch-events/domain/order-dispatch-event-actions.js';
 import { OrderDispatchEventsService } from '../../modules/audit/order-dispatch-events/services/order-dispatch-events.service.js';
 import { DeliveryEvidencesService } from '../../modules/dispatch/delivery-evidences/services/delivery-evidences.service.js';
+import { ComplaintReturnUpdatesService } from '../../modules/dispatch/complaint-cases/services/complaint-return-updates.service.js';
 import { RegisterReturnPickupDto } from './dto/register-return-pickup.dto.js';
 import { ReturnPickupResponseDto } from './dto/supplier-pickup-response.dto.js';
 import {
@@ -25,6 +26,7 @@ export class ReturnPickupService {
         private readonly dispatchEvents: DispatchEventsService,
         private readonly evidences: DeliveryEvidencesService,
         private readonly orderEvents: OrderDispatchEventsService,
+        private readonly complaintUpdates: ComplaintReturnUpdatesService,
     ) {}
 
     async registerCollection(dispatchId: number, driverId: number, dto: RegisterReturnPickupDto): Promise<ReturnPickupResponseDto> {
@@ -32,6 +34,9 @@ export class ReturnPickupService {
     }
 
     private async registerCollectionIn(manager: EntityManager, dispatchId: number, driverId: number, dto: RegisterReturnPickupDto): Promise<ReturnPickupResponseDto> {
+        // ST-299.3: the case of the RMA is locked before the batch and the pickup, the same order as the consumers of ST-308.3
+        // (a pickup that does not come from a complaint yields null). The collection is told to CRM once, below.
+        const complaint = await this.complaintUpdates.lockCaseOfPickup(manager, dispatchId);
         const dispatch = await loadOwnedDispatch(manager, dispatchId, driverId);
         if (dispatch.dispatch_type !== RETURN_PICKUP_DISPATCH_TYPE) {
             throw new SupplierPickupConflictException('DISPATCH_NOT_RETURN_PICKUP', 'This endpoint only applies to a customer return pickup (warehouse_return_pickup).');
@@ -109,6 +114,8 @@ export class ReturnPickupService {
             detail: { kind: RETURN_PICKUP_COLLECTION_KIND, checklistComplete, clientEventId: dto.eventId },
             occurredAt,
         }, { manager });
+        // The instant of the collection is the one of the device, like every other record of this event.
+        if (complaint) await this.complaintUpdates.notify(manager, complaint, 'picked_up', occurredAt, { pickupDispatchId: dispatchId });
 
         return { dispatchId, status: 'picked_up_in_transit', custodyReceivedAt: updated.custody_received_at, checklistComplete };
     }

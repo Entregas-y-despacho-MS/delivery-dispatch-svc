@@ -41,6 +41,10 @@ interface ReturnCaseRow {
 
 const RETURN_PICKUP_TYPE = 'warehouse_return_pickup';
 
+/** `reasonCode` of the contract (dispatch.delivery_complaint.updated). */
+const REASON_CODE_PATTERN = /^[A-Z][A-Z0-9_]{1,39}$/;
+export const GENERIC_PICKUP_FAILURE_REASON = 'PICKUP_NOT_COLLECTED';
+
 const RETURN_CASE_COLUMNS = `c.delivery_complaint_case_id AS complaint_id, c.crm_case_id, c.case_version, c.dispatch_id, c.rma_id`;
 
 /**
@@ -84,6 +88,44 @@ export class ComplaintReturnUpdatesService {
             [rmaId],
         );
         return row ? toReturnCase(row) : null;
+    }
+
+    /**
+     * Locks, in the order of their ids, the cases of every return pickup of a route batch, and answers them by pickup. A flow that
+     * works on a whole batch (the final approval) calls it **before** it locks the batch, which is where the case lock belongs.
+     * A pickup that joins the batch after this read has no entry: the caller falls back to `lockCaseOfPickup` for it.
+     */
+    async lockCasesOfBatchPickups(manager: EntityManager, routeBatchId: number): Promise<Map<number, ReturnCase>> {
+        const rows: (ReturnCaseRow & { pickup_dispatch_id: number })[] = await manager.query(
+            `SELECT p.dispatch_id AS pickup_dispatch_id, ${RETURN_CASE_COLUMNS}
+               FROM delivery_complaint_cases c
+               JOIN dispatches p ON p.source_order_ref = c.rma_id
+               JOIN dispatch_types t ON t.dispatch_type_id = p.dispatch_type_id
+              WHERE p.route_batch_id = $1 AND t.name = $2 AND c.authorization_status = 'approved'
+              ORDER BY c.delivery_complaint_case_id
+                FOR UPDATE OF c`,
+            [routeBatchId, RETURN_PICKUP_TYPE],
+        );
+        return new Map(rows.map((row) => [row.pickup_dispatch_id, toReturnCase(row)]));
+    }
+
+    /**
+     * Coded cause of a pickup the driver could not complete. The status change the driver reports carries no reason, so it is the
+     * code of the latest incident of that pickup (`INC-CUST-ABSENT` becomes `INC_CUST_ABSENT`, the shape of the contract); when
+     * there is none yet (an incident synced later) or it does not fit the contract, the generic `PICKUP_NOT_COLLECTED`.
+     */
+    async pickupFailureReason(manager: EntityManager, pickupDispatchId: number): Promise<string> {
+        const [row]: { code: string }[] = await manager.query(
+            `SELECT r.code
+               FROM dispatch_incidents i
+               JOIN incident_reasons r ON r.incident_reason_id = i.incident_reason_id
+              WHERE i.dispatch_id = $1
+              ORDER BY i.created_at DESC
+              LIMIT 1`,
+            [pickupDispatchId],
+        );
+        const normalized = row?.code.replace(/-/g, '_').toUpperCase();
+        return normalized !== undefined && REASON_CODE_PATTERN.test(normalized) ? normalized : GENERIC_PICKUP_FAILURE_REASON;
     }
 
     /**

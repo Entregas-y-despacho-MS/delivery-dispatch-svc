@@ -14,6 +14,7 @@ import { ROUTE_ASSIGNED_EVENT, type RouteAssignedEvent } from '../events/route-a
 import { ORDER_DISPATCH_ACTIONS } from '../../../audit/order-dispatch-events/domain/order-dispatch-event-actions.js';
 import { OrderDispatchEventsService } from '../../../audit/order-dispatch-events/services/order-dispatch-events.service.js';
 import { RouteManifestService } from '../../route-manifests/services/route-manifest.service.js';
+import { ComplaintReturnUpdatesService } from '../../complaint-cases/services/complaint-return-updates.service.js';
 
 interface BatchRow {
   id: number;
@@ -54,6 +55,7 @@ export class RouteBatchFinalApprovalService {
     private readonly resources: RouteBatchResourcesService,
     private readonly orderEvents: OrderDispatchEventsService,
     private readonly manifests: RouteManifestService,
+    private readonly complaintUpdates: ComplaintReturnUpdatesService,
   ) {}
 
   async approve(routeBatchId: number, dto: ApproveFinalRouteBatchDto, actorUserId: number): Promise<ApproveFinalRouteBatchResponseDto> {
@@ -80,6 +82,9 @@ export class RouteBatchFinalApprovalService {
 
   private async commitApproval(runner: QueryRunner, routeBatchId: number, dto: ApproveFinalRouteBatchDto, actorUserId: number): Promise<FinalApprovalResult> {
     const manager = runner.manager;
+    // ST-299.3: the cases of the return pickups in the batch are locked before the batch (the order of the consumers of ST-308.3,
+    // which lock the case and then the pickup): the route being confirmed is the moment CRM hears `pickup_planned`.
+    const returnCases = await this.complaintUpdates.lockCasesOfBatchPickups(manager, routeBatchId);
     const [batch]: BatchRow[] = await manager.query(
       `SELECT b.route_batch_id AS id, b.version, b.status, b.shift_date::text AS shift_date,
               b.proposed_driver_id, b.vehicle_id, COALESCE(z.name, 'Zona sin especificar') AS zone_name
@@ -181,6 +186,7 @@ export class RouteBatchFinalApprovalService {
     }
     const approvedVersion = batch.version + 1;
     const dispatchIds = dispatches.map(({ id }) => id);
+    const approvedAt = new Date();
     for (const dispatch of dispatches) {
       const fromStatus = dispatch.type === 'warehouse_return_pickup' ? DispatchStatusEnum.PICKUP_SCHEDULED : DispatchStatusEnum.SCHEDULED;
       const [updated]: [{ dispatch_id: number }[], number] = await manager.query(
@@ -207,6 +213,11 @@ export class RouteBatchFinalApprovalService {
         newStatus: DispatchStatusEnum.ASSIGNED,
         detail: { driverId, vehicleId, version: dispatch.version + 1 },
       }, { manager });
+      if (dispatch.type === 'warehouse_return_pickup') {
+        // A pickup that joined the batch after the cases were locked has none yet: it is locked now (rare, and the only late lock).
+        const complaint = returnCases.get(dispatch.id) ?? (await this.complaintUpdates.lockCaseOfPickup(manager, dispatch.id));
+        if (complaint) await this.complaintUpdates.notify(manager, complaint, 'pickup_planned', approvedAt, { pickupDispatchId: dispatch.id });
+      }
     }
     await manager.query(
       `INSERT INTO route_batch_events (route_batch_id, event_type, actor_user_id, actor_type, reason, metadata)
