@@ -21,8 +21,16 @@ desde la aplicación todavía. Solo se registran entregas (`delivery`).
 Una operación nueva que cambie la ventana de una entrega ya aprobada, o que la cancele, tiene que llamar a estas
 funciones: si no, la cohorte histórica queda incompleta.
 
-La promesa que se mide sale de la vista `dispatch_measured_promises`. `GET /reports/otd` todavía **no** la usa: sigue
-midiendo la ventana vigente.
+La promesa que se mide sale de la vista `dispatch_measured_promises`.
+
+## Limitaciones aceptadas
+
+- **Un cambio hecho justo antes de vencer todavía mejora el indicador.** Todo cambio hecho hasta el fin de la promesa
+  vigente la reemplaza, lo pida quien lo pida, también uno del coordinador minutos antes de vencer. El historial
+  guarda quién lo hizo y cuándo (`requested_by`, `actor_user_id`, `effective_at`), así que se puede revisar.
+- **`GET /reports/otd` todavía no usa este historial:** sigue midiendo la ventana vigente, así que una reprogramación
+  posterior al vencimiento oculta ahí el incumplimiento. Lo resuelve el cálculo del OTD
+  ([ES-390](https://joanmarceloriverossoria.atlassian.net/browse/ES-390), «ST-1.2» en la planificación).
 
 **Despliegue:** requiere la migración 037 aplicada antes. Sin ella fallan la aprobación, las reprogramaciones y las
 cancelaciones.
