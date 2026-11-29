@@ -193,6 +193,7 @@ describe('RmaPickupConsumer', () => {
         it.each([
             ['an update that keeps the status', { kind: 'updated', dispatchId: 10, status: 'pickup_scheduled', previousStatus: 'pickup_scheduled', version: 0 }],
             ['a cancelled stop', { kind: 'ignored_cancelled', dispatchId: 10, status: 'cancelled' }],
+            ['a stop in a route that the version leaves as it is', { kind: 'unchanged', dispatchId: 10, status: 'assigned' }],
         ])('%s emits no status change, but the version is still stored', async (_name, outcome) => {
             syncStates.find.mockResolvedValue({ rmaId: RMA_ID, lastRecordVersion: 1 });
             pickups.applyFromRma.mockResolvedValue(outcome);

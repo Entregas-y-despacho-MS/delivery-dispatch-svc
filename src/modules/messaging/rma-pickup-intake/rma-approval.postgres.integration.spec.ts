@@ -299,6 +299,36 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
         expect(JSON.parse(String(typeof audit.detail === "string" ? audit.detail : JSON.stringify(audit.detail)))).toMatchObject({ rmaId, dispatchId: created.dispatch_id });
     });
 
+    it('the alert keeps what the new version asks for; a later version that asks for nothing new raises no second alert', async () => {
+        const complaint = await newCase();
+        const rmaId = rma();
+        const auth = { authorizationRequestId: complaint.authorizationRequestId };
+        await send(requested(rmaId, auth), 2);
+        const [created] = await pickupsOf(rmaId);
+        await manager().query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = $2`, [batchId, created.dispatch_id]);
+        const asked = {
+            ...auth, pickupAddress: { line: 'Calle Nueva 5', location: INSIDE }, contact: { name: 'Cliente Dos', phone: '77700000' },
+            packages: [{ packageId: 'PKG-2', lengthCm: 10, widthCm: 10, heightCm: 10, grossWeightKg: 1 }],
+        };
+
+        await send(requested(rmaId, { ...asked, recordVersion: 2 }), 2);
+        await send(requested(rmaId, { ...asked, recordVersion: 3 }), 2);
+
+        const alerts = (await manager().query(
+            `SELECT metadata FROM dispatch_events WHERE dispatch_id = $1 AND event_type = 'change_requires_attention' ORDER BY dispatch_event_id`, [created.dispatch_id],
+        )) as { metadata: { changedBlocks: string[]; changes: Record<string, { from: unknown; to: unknown }> } }[];
+        expect(alerts).toHaveLength(1); // version 3 asks for the same: nothing new to alert
+        expect(alerts[0].metadata.changedBlocks).toEqual(['address', 'contact', 'packages']);
+        expect(alerts[0].metadata.changes.address).toEqual({
+            from: { line: 'Av. Siempre Viva 123', reference: null, latitude: -17.78, longitude: -63.18 },
+            to: { line: 'Calle Nueva 5', reference: null, latitude: INSIDE.latitude, longitude: INSIDE.longitude },
+        });
+        expect(alerts[0].metadata.changes.contact).toEqual({ from: { name: 'Cliente Uno', phone: '77712345', email: null }, to: { name: 'Cliente Dos', phone: '77700000', email: null } });
+        expect(alerts[0].metadata.changes.packages.to).toEqual([{ packageId: 'PKG-2', lengthCm: 10, widthCm: 10, heightCm: 10, grossWeightKg: 1 }]);
+        expect(lastVersion.get(rmaId)).toBe(3);
+        expect((await pickupsOf(rmaId))[0].delivery_address).toBe('Av. Siempre Viva 123'); // the stop itself is untouched
+    });
+
     it('a version that is not newer changes nothing', async () => {
         const complaint = await newCase();
         const rmaId = rma();

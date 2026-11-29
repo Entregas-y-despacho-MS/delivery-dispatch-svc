@@ -3,6 +3,7 @@ import { DispatchCancelService } from '../../../../app/dispatch-reschedule/servi
 import { RejectedMessageException } from '../../../../plugins/messaging/exceptions/rejected-message.exception.js';
 import type { TransactionOptions } from '../../../../plugins/messaging/inbound-message-transaction.port.js';
 import type { ManualPickupCreated, ManualPickupInput } from '../domain/manual-pickup.types.js';
+import { describeRmaChanges, sameChanges, type CurrentRmaPackage, type CurrentRmaPickup, type RmaChanges } from '../domain/rma-pickup-changes.js';
 import type { RmaPickupCancelledData, RmaPickupRequestedData } from '../domain/rma-pickup-message.types.js';
 import { WarehouseNotAvailableException } from '../exceptions/index.js';
 
@@ -41,6 +42,9 @@ interface RmaPickupRow {
  * - `updated`: a newer version changed the same stop (`previousStatus` is the one it had);
  * - `attention_required`: the stop is already in a route batch or past `address_review`/`pickup_scheduled`, so it was not touched;
  *   a `change_requires_attention` event and an audit log tell the coordinator;
+ *   The event keeps what the version asks for, block by block (`changes`, with the value the stop has and the new one).
+ * - `unchanged`: the stop is in that situation but the version asks for nothing new (nothing differs, or it asks for exactly what the
+ *   last alert already told): no alert, only the version advances.
  * - `ignored_cancelled`: the stop was cancelled, and a later version does not reopen it.
  */
 export type RmaPickupCancelOutcome =
@@ -52,6 +56,7 @@ export type RmaPickupOutcome =
     | { kind: 'created'; dispatchId: number; status: string }
     | { kind: 'updated'; dispatchId: number; status: string; previousStatus: string; version: number }
     | { kind: 'attention_required'; dispatchId: number; status: string }
+    | { kind: 'unchanged'; dispatchId: number; status: string }
     | { kind: 'ignored_cancelled'; dispatchId: number; status: string };
 
 /**
@@ -158,10 +163,45 @@ export class PickupOrderService {
             return { kind: 'ignored_cancelled', dispatchId: existing.dispatch_id, status: existing.status };
         }
         if (existing.route_batch_id !== null || !EDITABLE_RMA_STATUSES.has(existing.status)) {
-            await this.alertCoordinator(existing, { rmaId: data.rmaId, recordVersion: data.recordVersion, changeType: 'rma_changed', receivedAt: data.updatedAt, action: 'rma_pickup_update_requires_coordinator' }, options);
+            // What the version asks for is kept in the alert, or it would be lost (the version is stored as applied and resending it does
+            // nothing). A version that changes nothing is not worth an alert.
+            const changes = await this.changesOf(existing.dispatch_id, data, options);
+            // Nothing to alert when it asks for nothing, or for exactly what the coordinator was already told.
+            if (Object.keys(changes).length === 0 || sameChanges(changes, await this.lastAlertedChanges(existing.dispatch_id, options))) {
+                return { kind: 'unchanged', dispatchId: existing.dispatch_id, status: existing.status };
+            }
+            await this.alertCoordinator(existing, { rmaId: data.rmaId, recordVersion: data.recordVersion, changeType: 'rma_changed', receivedAt: data.updatedAt, action: 'rma_pickup_update_requires_coordinator', changes }, options);
             return { kind: 'attention_required', dispatchId: existing.dispatch_id, status: existing.status };
         }
         return await this.updateFromRma(existing, data, options);
+    }
+
+    /** What the new version of the RMA would change on the stop as it is now (`describeRmaChanges`). */
+    private async changesOf(dispatchId: number, data: RmaPickupRequestedData, options: TransactionOptions): Promise<RmaChanges> {
+        const manager = this.manager(options);
+        const [current] = (await manager.query(
+            `SELECT d.delivery_address, d.delivery_reference, d.delivery_latitude, d.delivery_longitude, d.contact_name, d.contact_phone,
+                    d.contact_email, d.return_reason, w.code AS warehouse_code, d.preferred_pickup_date
+               FROM dispatches d LEFT JOIN warehouses w ON w.warehouse_id = d.destination_warehouse_id
+              WHERE d.dispatch_id = $1`,
+            [dispatchId],
+        )) as CurrentRmaPickup[];
+        const packages = (await manager.query(
+            `SELECT external_package_id, length_cm, width_cm, height_cm, gross_weight_kg FROM dispatch_packages WHERE dispatch_id = $1`,
+            [dispatchId],
+        )) as CurrentRmaPackage[];
+        return describeRmaChanges(current ?? null, packages, data);
+    }
+
+    /** The changes of the last alert about this stop's RMA, or `null` when none was raised. */
+    private async lastAlertedChanges(dispatchId: number, options: TransactionOptions): Promise<unknown> {
+        const [row] = (await this.manager(options).query(
+            `SELECT metadata->'changes' AS changes FROM dispatch_events
+              WHERE dispatch_id = $1 AND event_type = 'change_requires_attention' AND metadata->>'changeType' = 'rma_changed'
+              ORDER BY dispatch_event_id DESC LIMIT 1`,
+            [dispatchId],
+        )) as { changes: unknown }[];
+        return row?.changes ?? null;
     }
 
     private assertRmaIdAllowed(rmaId: string): void {
@@ -292,7 +332,7 @@ export class PickupOrderService {
     /** The coordinator has to decide: records the event the dispatch board reads and an audit log, and changes nothing else. */
     private async alertCoordinator(
         existing: Pick<RmaPickupRow, 'dispatch_id' | 'status'>,
-        change: { rmaId: string; recordVersion: number; changeType: 'rma_changed' | 'rma_cancelled'; receivedAt: string; action: string },
+        change: { rmaId: string; recordVersion: number; changeType: 'rma_changed' | 'rma_cancelled'; receivedAt: string; action: string; changes?: RmaChanges },
         options: TransactionOptions,
     ): Promise<void> {
         const manager = this.manager(options);
@@ -308,6 +348,7 @@ export class PickupOrderService {
                     recordVersion: change.recordVersion,
                     receivedAt: change.receivedAt,
                     status: existing.status,
+                    ...(change.changes && { changedBlocks: Object.keys(change.changes), changes: change.changes }),
                 }),
             ],
         );
