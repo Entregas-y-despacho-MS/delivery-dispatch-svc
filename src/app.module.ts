@@ -65,6 +65,7 @@ import { DispatchEventsAppModule } from './app/dispatch-events/dispatch-events.m
 import { DispatchIncidentsAppModule } from './app/dispatch-incidents/dispatch-incidents.module.js';
 import { SupplierPickupModule } from './app/supplier-pickup/supplier-pickup.module.js';
 import { PickupOrdersModule } from './app/pickup-orders/pickup-orders.module.js';
+import { ReturnPickupExceptionModule } from './app/return-pickup-exception/return-pickup-exception.module.js';
 import { SlaReportModule } from './app/sla-report/sla-report.module.js';
 import { DeliveryPromiseModule } from './app/delivery-promise/delivery-promise.module.js';
 import { QualityKpisModule } from './app/quality-kpis/quality-kpis.module.js';
@@ -138,6 +139,7 @@ import { FleetReportsModule } from './app/fleet-reports/fleet-reports.module.js'
     DispatchIncidentsAppModule,
     SupplierPickupModule,
     PickupOrdersModule,
+    ReturnPickupExceptionModule,
     MailerModule.register(),
     SocketModule,
     PdfModule,
