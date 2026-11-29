@@ -28,6 +28,7 @@ describe('SupplierPickupService', () => {
     let evidences: { findById: ReturnType<typeof vi.fn> };
     let incidents: { create: ReturnType<typeof vi.fn> };
     let statusPublication: { publishTransferUpdate: ReturnType<typeof vi.fn> };
+    let returnPickups: { publishStatus: ReturnType<typeof vi.fn> };
     let outbox: { enqueue: ReturnType<typeof vi.fn> };
     let service: SupplierPickupService;
     let manager: { query: ReturnType<typeof vi.fn> };
@@ -46,9 +47,10 @@ describe('SupplierPickupService', () => {
         evidences = { findById: vi.fn(async (id: string) => (id === SIGNATURE_ID ? { dispatchId: DISPATCH_ID, type: 'signature', fileUrl: 'https://files.test/sig.png' } : null)) };
         incidents = { create: vi.fn().mockResolvedValue(undefined) };
         statusPublication = { publishTransferUpdate: vi.fn().mockResolvedValue(1) };
+        returnPickups = { publishStatus: vi.fn().mockResolvedValue(1) };
         outbox = { enqueue: vi.fn().mockResolvedValue(true) };
         service = new SupplierPickupService(
-            dataSource as never, dispatchEvents as never, evidences as never, incidents as never, statusPublication as never, outbox as never, orderEvents as never,
+            dataSource as never, dispatchEvents as never, evidences as never, incidents as never, statusPublication as never, outbox as never, orderEvents as never, returnPickups as never,
         );
     });
 
@@ -203,7 +205,8 @@ describe('SupplierPickupService', () => {
         const result = await service.registerArrival(DISPATCH_ID, DRIVER_ID, { eventId: uuidv7(), occurredAt: arrivedAt.toISOString(), ...gps });
 
         expect(result).toEqual({ dispatchId: DISPATCH_ID, arrivedAtWarehouseAt: arrivedAt });
-        expect(statusPublication.publishTransferUpdate).toHaveBeenCalledWith(manager, expect.objectContaining({ status: 'picked_up_in_transit', previousStatus: 'picked_up_in_transit' }));
+        expect(returnPickups.publishStatus).toHaveBeenCalledWith(manager, expect.objectContaining({ pickupDispatchId: DISPATCH_ID, status: 'arrived' }));
+        expect(statusPublication.publishTransferUpdate).not.toHaveBeenCalled();
         expect(manager.query.mock.calls.some(([sql]) => String(sql).includes('SET dispatch_status_id'))).toBe(false);
     });
 
@@ -290,7 +293,9 @@ describe('SupplierPickupService', () => {
             expect(writes).toHaveLength(1);
             expect(writes[0]).toContain('arrived_at_warehouse_at');
             expect(writes[0]).not.toContain('dispatch_status_id');
-            expect(statusPublication.publishTransferUpdate).toHaveBeenCalledWith(manager, expect.objectContaining({ status: 'picked_up_in_transit', previousStatus: 'picked_up_in_transit' }));
+            // Inventory hears the arrival with the return-pickup message, and the generic transfer message is no longer sent for it.
+            expect(returnPickups.publishStatus).toHaveBeenCalledWith(manager, expect.objectContaining({ pickupDispatchId: DISPATCH_ID, status: 'arrived' }));
+            expect(statusPublication.publishTransferUpdate).not.toHaveBeenCalled();
         });
     });
 

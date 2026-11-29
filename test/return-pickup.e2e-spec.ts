@@ -57,9 +57,9 @@ describe('Customer return pickup: POST /dispatches/:id/return-pickup and /arrive
                 investigation_status, assigned_user_id, assigned_at, investigation_started_at, verdict, decision_reason,
                 decided_by_user_id, decided_at, authorization_request_id, rma_id, authorization_status, authorization_decided_at
              ) VALUES (gen_random_uuid(), 'crm', $1, 2, $2, 'DAMAGED_ITEM', '[{"itemCode":"SKU-1","quantity":1}]'::jsonb, NOW(),
-                'decided', $3, NOW(), NOW(), 'request_RMA', 'confirmed damage', $3, NOW(), gen_random_uuid()::text, $4, 'approved', NOW())
+                'decided', $3, NOW(), NOW(), 'request_RMA', 'confirmed damage', $3, NOW(), $5, $4, 'approved', NOW())
              RETURNING delivery_complaint_case_id`,
-            [crmCaseId, pickupId, users.driver, rmaId],
+            [crmCaseId, pickupId, users.driver, rmaId, uuidv7()],
         );
         return { crmCaseId, complaintId };
     }
@@ -356,7 +356,7 @@ describe('Customer return pickup: POST /dispatches/:id/return-pickup and /arrive
         expect(reused.body.error).toBe('EVENT_ID_ALREADY_USED');
     });
 
-    it('registers the arrival at the warehouse: status unchanged, transfer status published, idempotent', async () => {
+    it('registers the arrival at the warehouse: status unchanged, told to Inventory with the return-pickup message only, idempotent', async () => {
         const id = await pickup();
         const photoId = await insertEvidence(id, 'photo', 'https://files.test/p.jpg');
         const signatureId = await insertEvidence(id, 'signature', 'https://files.test/s.png');
@@ -369,11 +369,14 @@ describe('Customer return pickup: POST /dispatches/:id/return-pickup and /arrive
         expect(response.body.arrivedAtWarehouseAt).toBeTruthy();
         expect(await status(id)).toBe('picked_up_in_transit');
         const [{ ref }] = await db.query('SELECT source_order_ref AS ref FROM dispatches WHERE dispatch_id=$1', [id]);
-        const [message] = await db.query(
-            `SELECT type, payload FROM outbound_messages WHERE payload->'data'->>'salesOrderId' = $1 ORDER BY created_at DESC LIMIT 1`, [ref],
+        // ST-308.4: the arrival goes out as `arrived` of the return pickup, and the generic transfer message is not sent for it any more.
+        const arrived = await db.query(
+            `SELECT payload->'data' AS data FROM outbound_messages WHERE type = 'dispatch.return_pickup.status_changed' AND payload->'data'->>'rmaId' = $1 AND payload->'data'->>'status' = 'arrived'`, [ref],
         );
-        expect(message).toMatchObject({ type: 'dispatch.transfer.status_changed' });
-        expect(message.payload.data).toMatchObject({ status: 'picked_up_in_transit', previousStatus: 'picked_up_in_transit' });
+        expect(arrived).toHaveLength(1);
+        expect(arrived[0].data).toMatchObject({ rmaId: ref, pickupDispatchId: id, status: 'arrived' });
+        const generic = await db.query(`SELECT 1 FROM outbound_messages WHERE type = 'dispatch.transfer.status_changed' AND payload->'data'->>'salesOrderId' = $1`, [ref]);
+        expect(generic).toHaveLength(0);
 
         const replay = await post(`/dispatches/${id}/arrived-at-warehouse`, arrivalBody({ eventId }));
         expect(replay.status).toBe(200);

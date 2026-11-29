@@ -15,6 +15,7 @@ import { ORDER_DISPATCH_ACTIONS } from '../../../audit/order-dispatch-events/dom
 import { OrderDispatchEventsService } from '../../../audit/order-dispatch-events/services/order-dispatch-events.service.js';
 import { RouteManifestService } from '../../route-manifests/services/route-manifest.service.js';
 import { ComplaintReturnUpdatesService } from '../../complaint-cases/services/complaint-return-updates.service.js';
+import { ReturnPickupPublicationService } from '../../return-pickup-publication/return-pickup-publication.service.js';
 
 interface BatchRow {
   id: number;
@@ -58,6 +59,7 @@ export class RouteBatchFinalApprovalService {
     private readonly orderEvents: OrderDispatchEventsService,
     private readonly manifests: RouteManifestService,
     private readonly complaintUpdates: ComplaintReturnUpdatesService,
+    private readonly returnPickups: ReturnPickupPublicationService,
   ) {}
 
   async approve(routeBatchId: number, dto: ApproveFinalRouteBatchDto, actorUserId: number): Promise<ApproveFinalRouteBatchResponseDto> {
@@ -220,6 +222,8 @@ export class RouteBatchFinalApprovalService {
         // so waiting for the case would invert the lock order (and could deadlock with a driver or a receipt that holds the case and
         // waits for the batch): it is locked without waiting, and if someone holds it the approval is refused to be retried.
         const complaint = returnCases.get(dispatch.id) ?? (await this.lockLateCase(manager, dispatch.id));
+        // Inventory hears the planning of every RMA pickup (ST-308.4), with or without a complaint; CRM only when it has a case.
+        await this.returnPickups.publishStatus(manager, { pickupDispatchId: dispatch.id, status: 'planned', changedAt: approvedAt });
         if (complaint) await this.complaintUpdates.notify(manager, complaint, 'pickup_planned', approvedAt, { pickupDispatchId: dispatch.id });
       }
     }

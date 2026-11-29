@@ -56,7 +56,7 @@ export class MemoryPickupOrderService extends PickupOrderService implements Memo
     records: MemoryPickupRecord[] = [];
 
     constructor(private readonly knownWarehouses: Set<string>) {
-        super();
+        super(undefined as never); // the in-memory circuit never cancels a stop: there is no DispatchCancelService behind it
     }
 
     async createFromRma(

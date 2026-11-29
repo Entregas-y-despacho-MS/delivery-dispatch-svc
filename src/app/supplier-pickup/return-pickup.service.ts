@@ -6,6 +6,7 @@ import { ORDER_DISPATCH_ACTIONS } from '../../modules/audit/order-dispatch-event
 import { OrderDispatchEventsService } from '../../modules/audit/order-dispatch-events/services/order-dispatch-events.service.js';
 import { DeliveryEvidencesService } from '../../modules/dispatch/delivery-evidences/services/delivery-evidences.service.js';
 import { ComplaintReturnUpdatesService } from '../../modules/dispatch/complaint-cases/services/complaint-return-updates.service.js';
+import { ReturnPickupPublicationService } from '../../modules/dispatch/return-pickup-publication/return-pickup-publication.service.js';
 import { RegisterReturnPickupDto } from './dto/register-return-pickup.dto.js';
 import { ReturnPickupResponseDto } from './dto/supplier-pickup-response.dto.js';
 import {
@@ -27,6 +28,7 @@ export class ReturnPickupService {
         private readonly evidences: DeliveryEvidencesService,
         private readonly orderEvents: OrderDispatchEventsService,
         private readonly complaintUpdates: ComplaintReturnUpdatesService,
+        private readonly returnPickups: ReturnPickupPublicationService,
     ) {}
 
     async registerCollection(dispatchId: number, driverId: number, dto: RegisterReturnPickupDto): Promise<ReturnPickupResponseDto> {
@@ -57,6 +59,11 @@ export class ReturnPickupService {
 
         if (dispatch.status !== 'in_transit') {
             throw new SupplierPickupConflictException('DISPATCH_NOT_IN_TRANSIT', 'A return pickup can only be collected while in_transit.');
+        }
+
+        // Inventory confirmed the cancellation while the driver was already on his way: the goods are not collected.
+        if (await this.complaintUpdates.isRmaCancelled(manager, dispatchId)) {
+            throw new SupplierPickupConflictException('RMA_CANCELLED', 'Inventory cancelled the RMA of this pickup; the goods must not be collected.');
         }
 
         const { originalPackaging, completeParts, noMisuseDamage } = dto.checklist;
@@ -115,6 +122,8 @@ export class ReturnPickupService {
             occurredAt,
         }, { manager });
         // The instant of the collection is the one of the device, like every other record of this event.
+        // Inventory hears it whether or not the RMA came from a complaint (ST-308.4); CRM only when it did.
+        await this.returnPickups.publishStatus(manager, { pickupDispatchId: dispatchId, status: 'picked_up', changedAt: occurredAt });
         if (complaint) await this.complaintUpdates.notify(manager, complaint, 'picked_up', occurredAt, { pickupDispatchId: dispatchId });
 
         return { dispatchId, status: 'picked_up_in_transit', custodyReceivedAt: updated.custody_received_at, checklistComplete };

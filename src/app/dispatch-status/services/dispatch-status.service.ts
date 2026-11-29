@@ -18,6 +18,7 @@ import { UpdateDispatchStatusDto } from '../dto/update-dispatch-status.dto.js';
 import { assertDriverDispatchTransition } from '../domain/dispatch-status-transition.js';
 import { DISPATCH_STATUS_CHANGED_EVENT, DispatchStatusChangedEvent } from '../dispatch-status-changed.event.js';
 import { ComplaintReturnUpdatesService } from '../../../modules/dispatch/complaint-cases/services/complaint-return-updates.service.js';
+import { ReturnPickupPublicationService } from '../../../modules/dispatch/return-pickup-publication/return-pickup-publication.service.js';
 import { DispatchStatusPublicationService } from '../../../modules/dispatch/dispatch-status-publication/dispatch-status-publication.service.js';
 import { RouteBatchClosingService } from '../../route-batch-closing/services/route-batch-closing.service.js';
 import { PUBLISHED_DELIVERY_OUTCOME_STATUSES } from '../../../modules/dispatch/dispatch-status-publication/dispatch-status-message.js';
@@ -76,6 +77,7 @@ export class DispatchStatusService {
         private readonly batchClosing: RouteBatchClosingService,
         private readonly orderEvents: OrderDispatchEventsService,
         private readonly complaintUpdates: ComplaintReturnUpdatesService,
+        private readonly returnPickups: ReturnPickupPublicationService,
     ) {}
 
     async update(dispatchId: number, dto: UpdateDispatchStatusDto, driverId: number): Promise<DispatchStatusResponseDto> {
@@ -209,11 +211,13 @@ export class DispatchStatusService {
              SELECT updated_at FROM updated`,
             [target.dispatch_status_id, dispatchId, isTerminalDispatchStatus(dto.status) ? occurredAt : null],
         );
-        // A return pickup the driver could not complete (`not_delivered`): CRM hears it once, in this same transaction. The reason is
-        // the code of the latest incident of the pickup, or a generic one when none has reached Dispatch yet.
-        if (complaint && dto.status === DispatchStatusEnum.NOT_DELIVERED) {
+        // A return pickup the driver could not complete (`not_delivered`): Inventory and CRM hear it once, in this same transaction. The
+        // reason is the code of the latest incident of the pickup, or a generic one when none has reached Dispatch yet. Inventory is
+        // told whether or not the RMA came from a complaint (ST-308.4); CRM only when it did.
+        if (reportsFailure) {
             const reasonCode = await this.complaintUpdates.pickupFailureReason(manager, dispatchId);
-            await this.complaintUpdates.notify(manager, complaint, 'pickup_failed', occurredAt, { pickupDispatchId: dispatchId, reasonCode });
+            await this.returnPickups.publishStatus(manager, { pickupDispatchId: dispatchId, status: 'pickup_failed', changedAt: occurredAt, reasonCode });
+            if (complaint) await this.complaintUpdates.notify(manager, complaint, 'pickup_failed', occurredAt, { pickupDispatchId: dispatchId, reasonCode });
         }
         const outboundRecordVersion = dispatch.status === dto.status || !PUBLISHED_DELIVERY_OUTCOME_STATUSES.includes(dto.status)
             ? null

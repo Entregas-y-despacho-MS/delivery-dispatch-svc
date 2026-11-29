@@ -4,6 +4,7 @@ import { INestApplication, ValidationPipe } from '@nestjs/common';
 import { Test, TestingModule } from '@nestjs/testing';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
+import { v7 as uuidv7 } from 'uuid';
 import { AppModule } from '../src/app.module.js';
 import { AppConfig } from '../src/config/services/app.config.js';
 import { HttpExceptionFilter } from '../src/shared/filters/index.js';
@@ -224,9 +225,9 @@ describe('POST /route-batches/:id/approve-final (e2e)', () => {
               investigation_status, assigned_user_id, assigned_at, investigation_started_at, verdict, decision_reason,
               decided_by_user_id, decided_at, authorization_request_id, rma_id, authorization_status, authorization_decided_at
            ) VALUES (gen_random_uuid(), 'crm', $1, 2, $2, 'DAMAGED_ITEM', '[{"itemCode":"SKU-1","quantity":1}]'::jsonb, NOW(),
-              'decided', $3, NOW(), NOW(), 'request_RMA', 'confirmed damage', $3, NOW(), gen_random_uuid()::text, $4, 'approved', NOW())
+              'decided', $3, NOW(), NOW(), 'request_RMA', 'confirmed damage', $3, NOW(), $5, $4, 'approved', NOW())
            RETURNING delivery_complaint_case_id`,
-          [crmCaseId, dispatchId, driverId, sourceOrderRef],
+          [crmCaseId, dispatchId, driverId, sourceOrderRef, uuidv7()],
         );
       }
       return { routeBatchId: Number(routeBatchId), dispatchId: Number(dispatchId), sourceOrderRef, crmCaseId, complaintId };

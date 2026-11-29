@@ -52,8 +52,9 @@ function setup(options: { existing?: unknown; reason?: unknown; evidence?: unkno
         if (sql.includes('FROM route_batches WHERE')) order.push('route');
         return await impl(sql);
     })(manager.query.getMockImplementation()!));
-    const service = new DispatchIncidentsAppService(dataSource as never, incidents as never, evidences as never, dispatchEvents as never, events as never, returnUpdates as never);
-    return { service, manager, incidents, evidences, dispatchEvents, events, dataSource, queries, returnUpdates, order };
+    const returnPickups = { publishStatus: vi.fn().mockResolvedValue(1) };
+    const service = new DispatchIncidentsAppService(dataSource as never, incidents as never, evidences as never, dispatchEvents as never, events as never, returnUpdates as never, returnPickups as never);
+    return { service, manager, incidents, evidences, dispatchEvents, events, dataSource, queries, returnUpdates, returnPickups, order };
 }
 
 describe('DispatchIncidentsAppService', () => {
@@ -148,6 +149,19 @@ describe('DispatchIncidentsAppService', () => {
             expect.any(Object), returnCase, 'pickup_failed', new Date(dto.occurredAt),
             { pickupDispatchId: 10, reasonCode: 'INC_CUST_ABSENT' },
         );
+    });
+
+    it('tells Inventory the pickup failed (ST-308.4) once, with or without a complaint, before CRM', async () => {
+        const withCase = setup({ complaint: returnCase });
+        await withCase.service.report(10, 42, dto);
+        expect(withCase.returnPickups.publishStatus).toHaveBeenCalledWith(expect.any(Object), {
+            pickupDispatchId: 10, status: 'pickup_failed', changedAt: new Date(dto.occurredAt), reasonCode: 'INC_CUST_ABSENT',
+        });
+
+        const plain = setup();
+        await plain.service.report(10, 42, dto);
+        expect(plain.returnPickups.publishStatus).toHaveBeenCalledTimes(1); // the publication itself ignores a dispatch that is not a return pickup
+        expect(plain.returnUpdates.notify).not.toHaveBeenCalled();
     });
 
     it('does not notify CRM for a dispatch that is not a complaint pickup, nor for a replay', async () => {

@@ -5,6 +5,7 @@ import { DataSource, EntityManager } from 'typeorm';
 import { DeliveryEvidencesService } from '../../modules/dispatch/delivery-evidences/services/delivery-evidences.service.js';
 import { DispatchEventsService } from '../../modules/dispatch/dispatch-events/services/dispatch-events.service.js';
 import { DispatchIncidentsService } from '../../modules/dispatch/dispatch-incidents/services/dispatch-incidents.service.js';
+import { ReturnPickupPublicationService } from '../../modules/dispatch/return-pickup-publication/return-pickup-publication.service.js';
 import { ComplaintReturnUpdatesService, toPickupFailureReasonCode } from '../../modules/dispatch/complaint-cases/services/complaint-return-updates.service.js';
 import { DispatchNotFoundException } from '../../modules/dispatch/dispatches/exceptions/dispatch-not-found.exception.js';
 import { IncidentReasonNotFoundException } from '../../modules/catalog/incident-reasons/exceptions/incident-reason-not-found.exception.js';
@@ -32,6 +33,7 @@ export class DispatchIncidentsAppService {
         private readonly dispatchEvents: DispatchEventsService,
         private readonly events: EventEmitter2,
         private readonly returnUpdates: ComplaintReturnUpdatesService,
+        private readonly returnPickups: ReturnPickupPublicationService,
     ) {}
 
     async report(dispatchId: number, driverId: number, dto: CreateDispatchIncidentDto): Promise<{ incident: DispatchIncidentResponseDto; created: boolean }> {
@@ -137,6 +139,10 @@ export class DispatchIncidentsAppService {
         }, { manager });
         // The incident is what closes a failed pickup attempt (the status endpoint cannot, the dispatch is no longer in transit):
         // CRM learns of it here, with the coded cause. A repeated incidentId returned above, so this runs once per incident.
+        // Inventory hears it too (ST-308.4), with or without a complaint; the publication ignores a dispatch that is not a return pickup.
+        await this.returnPickups.publishStatus(manager, {
+            pickupDispatchId: dispatchId, status: 'pickup_failed', changedAt: occurredAt, reasonCode: toPickupFailureReasonCode(reason.code),
+        });
         if (complaint) {
             await this.returnUpdates.notify(manager, complaint, 'pickup_failed', occurredAt, {
                 pickupDispatchId: dispatchId, reasonCode: toPickupFailureReasonCode(reason.code),

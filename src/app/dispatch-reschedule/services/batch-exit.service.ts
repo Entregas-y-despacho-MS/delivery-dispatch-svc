@@ -20,7 +20,8 @@ export interface LockedStop {
 }
 
 export interface BatchExitAudit {
-    actorUserId: number;
+    /** The coordinator; `null` when the system takes the stop out (Inventory confirmed the cancellation of its RMA, ST-308.4). */
+    actorUserId: number | null;
     reason: string;
     /** Stored in the `order_removed` event, next to what this service adds (batch state before and after...). */
     metadata: Record<string, unknown>;
@@ -155,8 +156,8 @@ export class BatchExitService {
         if (cancelled) {
             await manager.query(
                 `INSERT INTO route_batch_events (route_batch_id, dispatch_id, event_type, actor_user_id, actor_type, reason, metadata)
-                 VALUES ($1, NULL, 'cancelled', $2, 'user', 'dispatch_left_and_batch_emptied', $3::jsonb)`,
-                [locked.id, audit.actorUserId, JSON.stringify({ lastDispatchId: dispatchId, ...audit.metadata })],
+                 VALUES ($1, NULL, 'cancelled', $2, $3, 'dispatch_left_and_batch_emptied', $4::jsonb)`,
+                [locked.id, audit.actorUserId, audit.actorUserId === null ? 'system' : 'user', JSON.stringify({ lastDispatchId: dispatchId, ...audit.metadata })],
             );
         }
         // ST-302.2: the route already left, so its stops changed after the `started` baseline: a new version, with the reason.
@@ -191,8 +192,8 @@ export class BatchExitService {
     ): Promise<void> {
         await manager.query(
             `INSERT INTO route_batch_events (route_batch_id, dispatch_id, event_type, actor_user_id, actor_type, reason, metadata)
-             VALUES ($1, $2, 'order_removed', $3, 'user', $4, $5::jsonb)`,
-            [locked.id, dispatchId, audit.actorUserId, audit.reason, JSON.stringify({ dispatchId, ...audit.metadata, ...outcome })],
+             VALUES ($1, $2, 'order_removed', $3, $4, $5, $6::jsonb)`,
+            [locked.id, dispatchId, audit.actorUserId, audit.actorUserId === null ? 'system' : 'user', audit.reason, JSON.stringify({ dispatchId, ...audit.metadata, ...outcome })],
         );
     }
 }
