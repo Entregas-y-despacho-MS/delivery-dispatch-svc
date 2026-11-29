@@ -350,6 +350,39 @@ describe.skipIf(!PORT)('outbox against PostgreSQL', () => {
         expect(bus.publish).not.toHaveBeenCalledWith(DEPARTED, expect.objectContaining({ messageId: envelope.messageId }));
     });
 
+    it('a refusal the broker will not revoke leaves the message failed at the first attempt, with one alert, and it is never claimed again (ST-299.3)', async () => {
+        const envelope = newDeparted();
+        await outbox().enqueue(envelope);
+        const refusing = {
+            publish: vi.fn().mockRejectedValue(Object.assign(new Error('5 NOT_FOUND: topic does not exist\n    at secret (/app/x.js:1:1)'), { code: 5 })),
+            subscribe: vi.fn(),
+        };
+
+        const first = await publisher(refusing).publishPending();
+
+        expect(first.failed).toBeGreaterThanOrEqual(1);
+        expect(await row(envelope.messageId)).toMatchObject({ status: 'failed', attempts: 1 });
+        expect(await lastErrorOf(envelope.messageId)).toBe('5 NOT_FOUND: topic does not exist');
+        const alerts = await alertsOf(envelope.messageId, OUTBOUND_MESSAGE_FAILED_ACTION);
+        expect(alerts).toHaveLength(1);
+        expect(JSON.parse(alerts[0].detail)).toMatchObject({ messageId: envelope.messageId, type: DEPARTED, attempts: 1, permanent: true });
+
+        refusing.publish.mockClear();
+        await publisher(refusing).publishPending();
+        expect(refusing.publish).not.toHaveBeenCalledWith(DEPARTED, expect.objectContaining({ messageId: envelope.messageId }));
+    });
+
+    it('a transient error with a code (UNAVAILABLE) keeps the message pending and waiting for the next attempt (ST-299.3)', async () => {
+        const envelope = newDeparted();
+        await outbox().enqueue(envelope);
+        const unavailable = { publish: vi.fn().mockRejectedValue(Object.assign(new Error('14 UNAVAILABLE: no connection'), { code: 14 })), subscribe: vi.fn() };
+
+        await publisher(unavailable).publishPending();
+
+        expect(await row(envelope.messageId)).toMatchObject({ status: 'pending', attempts: 1, waiting: true });
+        expect(await alertsOf(envelope.messageId, OUTBOUND_MESSAGE_FAILED_ACTION)).toHaveLength(0);
+    });
+
     it('stores a safe last_error on every failed attempt and keeps it as history once the message is sent (ST-299.2)', async () => {
         const envelope = newDeparted();
         await outbox().enqueue(envelope);
