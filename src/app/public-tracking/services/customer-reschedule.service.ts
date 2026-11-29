@@ -20,6 +20,7 @@ import {
 import { PublicTrackingService, assertCanReschedule, type TrackingContext } from './public-tracking.service.js';
 import { SlotOfferService } from './slot-offer.service.js';
 import { VerificationCodeService, type ClaimedProof } from './verification-code.service.js';
+import { keepReplacedPromise, recordPromise, recordRouteShifts } from '../../../modules/dispatch/dispatch-promise-events/dispatch-promise-history.js';
 
 /** Catalog code seeded for the rescheduling nobody executes: the customer's own (`reschedule_reasons`). */
 export const CUSTOMER_RESCHEDULE_REASON_CODE = 'RES-CLI-SELF';
@@ -183,6 +184,11 @@ export class CustomerRescheduleService {
         const layout = layoutDestination(offer.route, own.dispatch_id, offer.deliveryDate, current(toBatchId));
         if (!layout) throw new SlotNoLongerAvailableException();
 
+        await keepReplacedPromise(manager, own.dispatch_id);
+        const shiftedWindowIds = layout.others
+            .filter((stop) => stops.find((row) => row.dispatch_id === stop.dispatchId)?.scheduled_window_start?.getTime() !== stop.windowStart.getTime())
+            .map((stop) => stop.dispatchId);
+
         // 4. Enter the new batch...
         await manager.query(`UPDATE dispatches SET sequence_order = NULL WHERE route_batch_id = $1 AND sequence_order IS NOT NULL`, [toBatchId]);
         if (layout.others.length > 0) {
@@ -235,6 +241,9 @@ export class CustomerRescheduleService {
                 own.scheduled_window_start, own.scheduled_window_end, layout.own.windowStart, layout.own.windowEnd,
             ],
         );
+
+        await recordPromise(manager, { dispatchId: own.dispatch_id, source: 'customer_reschedule', requestedBy: 'customer', rescheduleId });
+        await recordRouteShifts(manager, shiftedWindowIds);
 
         // 7. The promise: firm the first time (rescheduling is accepting, D-47), a new order afterwards. Never
         //    `promise_notified_at`: the 12 h do not start again.

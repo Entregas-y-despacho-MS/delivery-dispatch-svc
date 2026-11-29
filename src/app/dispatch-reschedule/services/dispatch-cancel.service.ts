@@ -16,6 +16,7 @@ import { cancellableStatusesOf, isCancellableByCoordinator, leavesBatchWhenCance
 import { DispatchCancelNotAllowedException, DispatchTypeNotSupportedException } from '../exceptions/index.js';
 import { BatchExitService, type BatchExitResult } from './batch-exit.service.js';
 import { DispatchLockService } from './dispatch-lock.service.js';
+import { recordPromiseCancellation } from '../../../modules/dispatch/dispatch-promise-events/dispatch-promise-history.js';
 
 /** Reason published to the ERP when the coordinator cancels (the cancellations that come from Marketplace carry `ORDER-CANCELLED`). */
 export const COORDINATOR_CANCELLED_REASON_CODE = 'COORD-CANCELLED';
@@ -134,6 +135,8 @@ export class DispatchCancelService {
               RETURNING version, updated_at`,
             [dispatchId, DispatchStatusEnum.CANCELLED, now],
         );
+
+        await recordPromiseCancellation(manager, { dispatchId, source: 'coordinator_cancellation', occurredAt: now, actorUserId: userId });
 
         await this.dispatchEvents.create({
             dispatchId,
