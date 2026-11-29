@@ -10,6 +10,7 @@ import { DispatchEvent } from '../../../modules/dispatch/dispatch-events/entitie
 import { DISPATCH_STATUS_CHANGED_EVENT, type DispatchStatusChangedEvent } from '../../dispatch-status/dispatch-status-changed.event.js';
 import { RouteBatchReviewerService } from '../../../modules/dispatch/route-batches/services/route-batch-reviewer.service.js';
 import type { ProposedBatch, ProposedInsertion } from '../domain/plan-types.js';
+import { recordRouteShifts } from '../../../modules/dispatch/dispatch-promise-events/dispatch-promise-history.js';
 
 export interface WriteContext {
     trigger: 'scheduled' | 'manual';
@@ -209,6 +210,10 @@ export class PlanWriterService {
                 ],
             );
         }
+
+        await recordRouteShifts(manager, existing
+            .filter((stop) => stop.windowStart !== null && previousWindow.get(stop.dispatchId)?.getTime() !== stop.windowStart.getTime())
+            .map((stop) => stop.dispatchId));
 
         const added = numbered.filter((stop) => stop.isNew);
         await this.assignToBatch(manager, routeBatchId, added.map((stop) => ({
