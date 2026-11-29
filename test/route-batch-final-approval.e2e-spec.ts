@@ -60,6 +60,8 @@ describe('POST /route-batches/:id/approve-final (e2e)', () => {
   afterAll(async () => {
     if (db) {
       await withEventPurge(db, { dispatchRefs: sourceRefs.map((ref) => `${ref}%`), routeBatchIds: batchIds, userNames }, async (manager) => {
+        await manager.query(`DELETE FROM outbound_messages WHERE crm_case_id LIKE $1`, [`CRM-ST512-${run}-%`]);
+        await manager.query(`DELETE FROM delivery_complaint_cases WHERE crm_case_id LIKE $1`, [`CRM-ST512-${run}-%`]);
         await manager.query(`DELETE FROM dispatches WHERE source_order_ref LIKE ANY($1::text[])`, [sourceRefs.map((ref) => `${ref}%`)]);
         await manager.query(`DELETE FROM route_batches WHERE route_batch_id = ANY($1::int[])`, [batchIds]);
         await manager.query(`DELETE FROM vehicles WHERE vehicle_id = ANY($1::int[])`, [vehicleIds]);
@@ -183,6 +185,104 @@ describe('POST /route-batches/:id/approve-final (e2e)', () => {
       [dispatchId],
     );
     expect(dispatchRows[0]).toMatchObject({ status: 'assigned', version: 1 });
+  });
+
+  describe('return pickups of a complaint (ST-299.3)', () => {
+    /** A batch in final review with one customer pickup; with `complaint`, the pickup belongs to an approved RMA of a case. */
+    async function pickupBatch(options: { complaint: boolean; capacityKg?: number }) {
+      const [{ vehicle_status_id: activeVehicleStatusId }] = await db.query(`SELECT vehicle_status_id FROM vehicle_statuses WHERE name = 'active'`);
+      const [{ dispatch_type_id: pickupTypeId }] = await db.query(`SELECT dispatch_type_id FROM dispatch_types WHERE name = 'warehouse_return_pickup'`);
+      const [{ dispatch_status_id: pickupScheduledId }] = await db.query(`SELECT dispatch_status_id FROM dispatch_statuses WHERE name = 'pickup_scheduled'`);
+      const [{ vehicle_id: vehicleId }] = await db.query(
+        `INSERT INTO vehicles (vehicle_status_id, type, model, plate, capacity_kg, capacity_m3)
+         VALUES ($1, 'van', 'ST299 e2e pickup', $2, $3, 10) RETURNING vehicle_id`,
+        [activeVehicleStatusId, `CP${run.slice(-5)}${vehicleIds.length}`, options.capacityKg ?? 100],
+      );
+      vehicleIds.push(Number(vehicleId));
+      const shiftDate = `2026-10-${String(20 + fixtureCount++).padStart(2, '0')}`;
+      const [{ route_batch_id: routeBatchId }] = await db.query(
+        `INSERT INTO route_batches (status, version, proposed_driver_id, vehicle_id, shift_date)
+         VALUES ('pending_final_review', 4, $1, $2, $3) RETURNING route_batch_id`,
+        [driverId, vehicleId, shiftDate],
+      );
+      batchIds.push(Number(routeBatchId));
+      const sourceOrderRef = `ST512-${run}-${sourceRefs.length}`;
+      sourceRefs.push(sourceOrderRef);
+      const [{ dispatch_id: dispatchId }] = await db.query(
+        `INSERT INTO dispatches (dispatch_type_id, dispatch_status_id, route_batch_id, sequence_order,
+            source_order_ref, delivery_address, delivery_latitude, delivery_longitude, scheduled_window_start, scheduled_window_end)
+         VALUES ($1, $2, $3, 1, $4, 'Customer home address', -16.5, -68.1, '2026-10-20T13:00:00Z', '2026-10-20T15:00:00Z')
+         RETURNING dispatch_id`,
+        [pickupTypeId, pickupScheduledId, routeBatchId, sourceOrderRef],
+      );
+      const crmCaseId = `CRM-${sourceOrderRef}`;
+      let complaintId: number | null = null;
+      if (options.complaint) {
+        [{ delivery_complaint_case_id: complaintId }] = await db.query(
+          `INSERT INTO delivery_complaint_cases (
+              message_id, source, crm_case_id, case_version, dispatch_id, reason_code, affected_items, opened_at,
+              investigation_status, assigned_user_id, assigned_at, investigation_started_at, verdict, decision_reason,
+              decided_by_user_id, decided_at, authorization_request_id, rma_id, authorization_status, authorization_decided_at
+           ) VALUES (gen_random_uuid(), 'crm', $1, 2, $2, 'DAMAGED_ITEM', '[{"itemCode":"SKU-1","quantity":1}]'::jsonb, NOW(),
+              'decided', $3, NOW(), NOW(), 'request_RMA', 'confirmed damage', $3, NOW(), gen_random_uuid()::text, $4, 'approved', NOW())
+           RETURNING delivery_complaint_case_id`,
+          [crmCaseId, dispatchId, driverId, sourceOrderRef],
+        );
+      }
+      return { routeBatchId: Number(routeBatchId), dispatchId: Number(dispatchId), sourceOrderRef, crmCaseId, complaintId };
+    }
+    const crmUpdates = (crmCaseId: string) => db.query(
+      `SELECT record_version, status, payload->'data' AS data FROM outbound_messages
+        WHERE type = 'dispatch.delivery_complaint.updated' AND crm_case_id = $1 ORDER BY record_version`,
+      [crmCaseId],
+    ) as Promise<{ record_version: number; status: string; data: Record<string, unknown> }[]>;
+    const approve = (fx: { routeBatchId: number; dispatchId: number }) =>
+      http().post(api(`/route-batches/${fx.routeBatchId}/approve-final`)).set('Authorization', auth.authorization).send(requestBody(fx.dispatchId));
+
+    it('queues one pickup_planned update with the RMA and the pickup when the route is confirmed', async () => {
+      const fx = await pickupBatch({ complaint: true });
+
+      const response = await approve(fx);
+
+      expect(response.status).toBe(200);
+      const updates = await crmUpdates(fx.crmCaseId);
+      expect(updates).toHaveLength(1);
+      expect(updates[0]).toMatchObject({ record_version: 1, status: 'pending' });
+      expect(updates[0].data).toMatchObject({
+        crmCaseId: fx.crmCaseId, status: 'pickup_planned', rmaId: fx.sourceOrderRef, pickupDispatchId: fx.dispatchId, caseVersion: 2, recordVersion: 1,
+      });
+      expect(updates[0].data).not.toHaveProperty('reasonCode');
+    });
+
+    it('does not repeat it: a second approval of the same route is refused and queues nothing', async () => {
+      const fx = await pickupBatch({ complaint: true });
+      await approve(fx);
+
+      const again = await approve(fx);
+
+      expect(again.status).toBe(409);
+      expect(await crmUpdates(fx.crmCaseId)).toHaveLength(1);
+    });
+
+    it('queues nothing for a pickup that does not come from a complaint', async () => {
+      const fx = await pickupBatch({ complaint: false });
+
+      const response = await approve(fx);
+
+      expect(response.status).toBe(200);
+      expect(await crmUpdates(fx.crmCaseId)).toHaveLength(0);
+    });
+
+    it('queues nothing, and spends no version, when the approval is refused', async () => {
+      const fx = await pickupBatch({ complaint: true, capacityKg: 0.0001 });
+      await db.query(`UPDATE dispatches SET estimated_weight_kg = 50 WHERE dispatch_id = $1`, [fx.dispatchId]);
+
+      const response = await approve(fx);
+
+      expect(response.status).toBeGreaterThanOrEqual(400);
+      expect(await crmUpdates(fx.crmCaseId)).toHaveLength(0);
+      expect((await db.query(`SELECT outbound_record_version AS v FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`, [fx.complaintId]))[0].v).toBe(0);
+    });
   });
 
   it('rejects a load above capacity without changing the batch', async () => {

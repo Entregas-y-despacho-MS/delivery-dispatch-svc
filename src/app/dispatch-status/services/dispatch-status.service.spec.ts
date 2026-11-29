@@ -29,7 +29,9 @@ function setup(options: {
     dispatchType?: string;
     driverId?: number;
     batchStatus?: string;
-    identity?: { route_batch_id: number | null }[];
+    identity?: { route_batch_id: number | null; dispatch_type?: string }[];
+    /** The case of the RMA that `lockCaseOfPickup` finds for a return pickup (ST-299.3); none by default. */
+    returnCase?: { complaintId: number; crmCaseId: string; caseVersion: number; dispatchId: number; rmaId: string } | null;
     batch?: { id: number; driver_id: number | null; status: string }[];
     latest?: { created_at: Date }[];
     active?: { dispatch_id: number }[];
@@ -43,7 +45,7 @@ function setup(options: {
 } = {}) {
     const saved = new Date();
     const state = {
-        identity: options.identity ?? [{ route_batch_id: 55 }],
+        identity: options.identity ?? [{ route_batch_id: 55, dispatch_type: options.dispatchType ?? 'delivery' }],
         batch: options.batch ?? [{ id: 55, driver_id: options.driverId ?? 7, status: options.batchStatus ?? 'in_execution' }],
         dispatch: [{ id: 12, route_batch_id: 55, status: options.current ?? DispatchStatusEnum.OUT_FOR_DELIVERY, dispatch_type: options.dispatchType ?? 'delivery', evidence_policy: 'hand_delivery_standard', version: 4, updated_at: saved }],
         latest: options.latest ?? [], active: options.active ?? [], target: options.target ?? [{ dispatch_status_id: 3 }], updated: options.updated ?? [{ updated_at: saved }],
@@ -52,7 +54,7 @@ function setup(options: {
     const queryResults = [
         {
             name: 'dispatch identity',
-            matches: (sql: string) => sql.startsWith('SELECT route_batch_id FROM dispatches'),
+            matches: (sql: string) => sql.startsWith('SELECT d.route_batch_id, t.name AS dispatch_type FROM dispatches d'),
             rows: state.identity,
         },
         {
@@ -118,6 +120,12 @@ function setup(options: {
     const statusPublication = { publish: vi.fn().mockResolvedValue(1) };
     const events = { emit: vi.fn() };
     const orderEvents = { recordForDispatch: vi.fn().mockResolvedValue('event-id'), record: vi.fn() };
+    // ST-299.3: the update for CRM of a failed return pickup. The service itself has its own spec; here only how this one calls it.
+    const complaintUpdates = {
+        lockCaseOfPickup: vi.fn().mockResolvedValue(options.returnCase ?? null),
+        pickupFailureReason: vi.fn().mockResolvedValue('INC_CUST_ABSENT'),
+        notify: vi.fn().mockResolvedValue({ messageId: 'msg', recordVersion: 1 }),
+    };
     const service = new DispatchStatusService(
         dataSource as never,
         dispatchEvents as unknown as DispatchEventsService,
@@ -126,8 +134,9 @@ function setup(options: {
         statusPublication as unknown as DispatchStatusPublicationService,
         new RouteBatchClosingService(),
         orderEvents as never,
+        complaintUpdates as never,
     );
-    return { service, manager, dataSource, dispatchEvents, deliveryEvidences, events, statusPublication, saved, orderEvents };
+    return { service, manager, dataSource, dispatchEvents, deliveryEvidences, events, statusPublication, saved, orderEvents, complaintUpdates };
 }
 
 describe('DispatchStatusService.update', () => {
@@ -207,6 +216,82 @@ describe('DispatchStatusService.update', () => {
 
         const started = setup({ current: DispatchStatusEnum.OUT_FOR_DELIVERY, dispatchType: 'warehouse_return_pickup' });
         await expect(started.service.update(12, dto(DispatchStatusEnum.IN_TRANSIT), 7)).resolves.toMatchObject({ status: DispatchStatusEnum.IN_TRANSIT });
+    });
+
+    describe('a return pickup the driver could not complete (ST-299.3)', () => {
+        const RETURN_CASE = { complaintId: 57, crmCaseId: 'CRM-CASE-1', caseVersion: 3, dispatchId: 482, rmaId: 'RMA-1' };
+        const pickup = (options: Parameters<typeof setup>[0] = {}) =>
+            setup({ current: DispatchStatusEnum.IN_TRANSIT, dispatchType: 'warehouse_return_pickup', returnCase: RETURN_CASE, ...options });
+
+        it('queues pickup_failed in the same transaction, with the instant of the device and the reason of the incident', async () => {
+            const ctx = pickup();
+            const body = dto(DispatchStatusEnum.NOT_DELIVERED);
+
+            await ctx.service.update(12, body, 7);
+
+            expect(ctx.complaintUpdates.pickupFailureReason).toHaveBeenCalledWith(ctx.manager, 12);
+            expect(ctx.complaintUpdates.notify).toHaveBeenCalledTimes(1);
+            expect(ctx.complaintUpdates.notify).toHaveBeenCalledWith(
+                ctx.manager, RETURN_CASE, 'pickup_failed', new Date(body.occurredAt), { pickupDispatchId: 12, reasonCode: 'INC_CUST_ABSENT' },
+            );
+        });
+
+        it('locks the case before it locks the route batch, the order of the consumers of ST-308.3', async () => {
+            const ctx = pickup();
+
+            await ctx.service.update(12, dto(DispatchStatusEnum.NOT_DELIVERED), 7);
+
+            const lockOrder = ctx.complaintUpdates.lockCaseOfPickup.mock.invocationCallOrder[0];
+            const batchLockOrder = ctx.manager.query.mock.invocationCallOrder[
+                ctx.manager.query.mock.calls.findIndex(([sql]) => String(sql).includes('FROM route_batches WHERE route_batch_id = $1 FOR UPDATE'))
+            ];
+            expect(lockOrder).toBeLessThan(batchLockOrder);
+        });
+
+        it('tells nothing for a pickup that does not come from a complaint', async () => {
+            const ctx = pickup({ returnCase: null });
+
+            await ctx.service.update(12, dto(DispatchStatusEnum.NOT_DELIVERED), 7);
+
+            expect(ctx.complaintUpdates.notify).not.toHaveBeenCalled();
+        });
+
+        it('tells nothing, and does not even lock the case, when the pickup starts its stop: only a failure is reported', async () => {
+            const ctx = pickup({ current: DispatchStatusEnum.OUT_FOR_DELIVERY });
+
+            await ctx.service.update(12, dto(DispatchStatusEnum.IN_TRANSIT), 7);
+
+            expect(ctx.complaintUpdates.lockCaseOfPickup).not.toHaveBeenCalled();
+            expect(ctx.complaintUpdates.notify).not.toHaveBeenCalled();
+        });
+
+        it('does not look for a case, nor queue anything, for a delivery that was not delivered', async () => {
+            const ctx = setup({ current: DispatchStatusEnum.IN_TRANSIT, returnCase: RETURN_CASE });
+
+            await ctx.service.update(12, dto(DispatchStatusEnum.NOT_DELIVERED), 7);
+
+            expect(ctx.complaintUpdates.lockCaseOfPickup).not.toHaveBeenCalled();
+            expect(ctx.complaintUpdates.notify).not.toHaveBeenCalled();
+        });
+
+        it('a retry of the same event queues nothing again', async () => {
+            const ctx = pickup({
+                current: DispatchStatusEnum.NOT_DELIVERED,
+                previous: { dispatchId: 12, eventType: 'status_changed', createdAt: new Date(), metadata: { previousStatus: 'in_transit' } },
+            });
+
+            await ctx.service.update(12, dto(DispatchStatusEnum.NOT_DELIVERED), 7);
+
+            expect(ctx.complaintUpdates.notify).not.toHaveBeenCalled();
+        });
+
+        it('fails the transition, and emits nothing, when the update cannot be queued', async () => {
+            const ctx = pickup();
+            ctx.complaintUpdates.notify.mockRejectedValueOnce(new Error('outbox down'));
+
+            await expect(ctx.service.update(12, dto(DispatchStatusEnum.NOT_DELIVERED), 7)).rejects.toThrow('outbox down');
+            expect(ctx.events.emit).not.toHaveBeenCalled();
+        });
     });
 
     it('requires the evidence reference before delivered, without reading any record', async () => {

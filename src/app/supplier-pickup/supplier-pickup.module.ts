@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { DispatchEventsModule } from '../../modules/dispatch/dispatch-events/dispatch-events.module.js';
+import { ComplaintCasesModule } from '../../modules/dispatch/complaint-cases/complaint-cases.module.js';
 import { DeliveryEvidencesModule } from '../../modules/dispatch/delivery-evidences/delivery-evidences.module.js';
 import { DispatchIncidentsModule } from '../../modules/dispatch/dispatch-incidents/dispatch-incidents.module.js';
 import { DispatchStatusPublicationModule } from '../../modules/dispatch/dispatch-status-publication/dispatch-status-publication.module.js';
@@ -10,7 +11,7 @@ import { ReturnPickupService } from './return-pickup.service.js';
 
 /** ST-239.2 (8.6, ERP-06): recogida en proveedor y llegada al almacén destino. ST-80.2: retiro de un recojo de cliente. */
 @Module({
-    imports:     [DispatchEventsModule, DeliveryEvidencesModule, DispatchIncidentsModule, DispatchStatusPublicationModule, OutboundMessagesModule],
+    imports:     [DispatchEventsModule, DeliveryEvidencesModule, DispatchIncidentsModule, DispatchStatusPublicationModule, OutboundMessagesModule, ComplaintCasesModule],
     controllers: [SupplierPickupController],
     providers:   [SupplierPickupService, ReturnPickupService],
 })

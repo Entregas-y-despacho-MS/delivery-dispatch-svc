@@ -3,6 +3,7 @@ import type { EntityManager } from 'typeorm';
 import { v7 as uuidv7 } from 'uuid';
 import { RouteBatchClosingService } from '../../../../app/route-batch-closing/services/route-batch-closing.service.js';
 import type { TransactionOptions } from '../../../../plugins/messaging/inbound-message-transaction.port.js';
+import { ComplaintReturnUpdatesService, type ReturnCase, type ReturnProgressStatus } from '../../../dispatch/complaint-cases/services/complaint-return-updates.service.js';
 import { DispatchEventsService } from '../../../dispatch/dispatch-events/services/dispatch-events.service.js';
 import { ORDER_DISPATCH_ACTIONS } from '../../../audit/order-dispatch-events/domain/order-dispatch-event-actions.js';
 import { OrderDispatchEventsService } from '../../../audit/order-dispatch-events/services/order-dispatch-events.service.js';
@@ -15,6 +16,13 @@ import type { InventoryReceiptConfirmedData } from '../domain/warehouse-receipt-
 const RECEIPT_DIFFERENCE_REASON_CODE = 'INC-RECEIPT-DIFF';
 const RMA_PICKUP_TYPE = 'warehouse_return_pickup';
 const SUPPLIER_PICKUP_TYPE = 'supplier_pickup';
+
+/** What CRM is told for each result Inventory confirms on the receipt of a returned RMA (ST-299.3). */
+const RECEIPT_PUBLIC_STATUS: Record<InventoryReceiptConfirmedData['result'], ReturnProgressStatus> = {
+    complete: 'receipt_complete',
+    with_differences: 'receipt_with_differences',
+    rejected: 'receipt_rejected',
+};
 
 interface DispatchRow {
     dispatch_id:    number;
@@ -56,12 +64,17 @@ export class WarehouseReceiptIntakeService {
         private readonly statusPublication: DispatchStatusPublicationService,
         private readonly batchClosing: RouteBatchClosingService,
         private readonly orderEvents: OrderDispatchEventsService,
+        private readonly complaintUpdates: ComplaintReturnUpdatesService,
     ) {}
 
     async apply(data: InventoryReceiptConfirmedData, options: TransactionOptions): Promise<ApplyReceiptResult> {
         const manager = this.manager(options);
         const receivedAt = new Date(data.receivedAt);
         const dispatchType = data.referenceType === 'rma' ? RMA_PICKUP_TYPE : SUPPLIER_PICKUP_TYPE;
+
+        // ST-299.3: the case of the RMA is locked before the receipt and the pickup, the order of the consumers of ST-308.3 (the case,
+        // then the pickup). Null when the RMA does not come from a complaint (or the receipt is of a purchase order): CRM hears nothing.
+        const complaint = data.referenceType === 'rma' ? await this.complaintUpdates.lockCaseOfRma(manager, data.referenceId) : null;
 
         // Idempotency by receiptId (Escenario 5): a repeat or out-of-order recordVersion is ignored
         // outright, before resolving or touching anything else.
@@ -103,7 +116,7 @@ export class WarehouseReceiptIntakeService {
 
         const newStatus = this.targetStatus(data);
         await this.saveReceipt(manager, data, found.dispatch_id, 'applied');
-        const events = await this.transition(manager, found, data, newStatus, receivedAt);
+        const events = await this.transition(manager, found, data, newStatus, receivedAt, complaint);
         return { status: 'applied', dispatchId: found.dispatch_id, newStatus, events };
     }
 
@@ -118,6 +131,7 @@ export class WarehouseReceiptIntakeService {
         data: InventoryReceiptConfirmedData,
         newStatus: string,
         receivedAt: Date,
+        complaint: ReturnCase | null,
     ): Promise<AppliedReceiptEvents> {
         const closesDispatch = isTerminalDispatchStatus(newStatus);
         // TypeORM answers UPDATE ... RETURNING with `[rows, affectedCount]`, not with the rows.
@@ -184,6 +198,14 @@ export class WarehouseReceiptIntakeService {
             detail: { receiptId: data.receiptId, result: data.result },
             occurredAt: receivedAt,
         }, { manager });
+
+        // The receipt of the returned goods, told to CRM once: only a receipt that is applied gets here (a repeat, a correction and an
+        // orphan return earlier), and it is written in this same transaction, so it commits with the transition.
+        if (complaint) {
+            await this.complaintUpdates.notify(manager, complaint, RECEIPT_PUBLIC_STATUS[data.result], receivedAt, {
+                receiptId: data.receiptId, pickupDispatchId: found.dispatch_id,
+            });
+        }
 
         if (found.route_batch_id !== null) {
             await this.batchClosing.closeIfComplete(manager, found.route_batch_id, {
