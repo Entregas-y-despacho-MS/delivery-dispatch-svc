@@ -114,11 +114,9 @@ No hay integración con un CRM real: un simulador publica el reclamo y Despachos
 
 ## Actualizaciones del reclamo a CRM (`dispatch.delivery_complaint.updated`)
 
-Define el mensaje. **En el servicio (ST-299.2):** Despachos lo guarda en la outbox, en la misma transacción que el cambio, al
-iniciar la investigación y al dictaminar (`under_investigation`, `no_return_required`, `not_confirmed`,
-`authorization_pending`); el publicador lo envía después, con los reintentos de «Publicación y entrega». Los estados
-de la devolución (`authorization_approved` en adelante) los encola quien los produce con el mismo servicio, y aún no hay
-consumidor simulado. El CRM es un simulador. Productor: Despachos.
+Define el mensaje. **En el servicio (ST-299.2 y ST-299.3):** Despachos guarda cada estado en la outbox, en la misma transacción
+que el cambio que lo produce (ver «Qué flujo emite cada estado»); el publicador lo envía después, con los reintentos de
+«Publicación y entrega». Aún no hay consumidor simulado de CRM. El CRM es un simulador. Productor: Despachos.
 Consumidor: CRM (simulado), que crea su suscripción y su dead-letter. Versión 1. Permisos: Despachos
 `roles/pubsub.publisher` sobre el tópico; el consumidor `roles/pubsub.subscriber` sobre su suscripción. Si el broker no
 responde se aplican los reintentos de «Publicación y entrega».
@@ -138,8 +136,38 @@ responde se aplican los reintentos de «Publicación y entrega».
   aviso se revierten con él, así que Despachos asigna versiones consecutivas; el consumidor igual no debe depender de
   ello, porque el contrato admite saltos.
 - **Error seguro.** Si el broker no responde, `outbound_messages.last_error` guarda la primera línea del error (máx. 500
-  caracteres, sin traza ni contenido del mensaje). Agotados los reintentos el mensaje queda `failed` con alerta; el
-  reproceso manual aún no existe.
+  caracteres, sin traza ni contenido del mensaje).
+- **Errores permanentes y reproceso (ST-299.3).** Si el broker rechaza el mensaje por algo que esperar no arregla (código gRPC
+  `INVALID_ARGUMENT`, `NOT_FOUND`, `PERMISSION_DENIED`, `FAILED_PRECONDITION`, `UNIMPLEMENTED` o `UNAUTHENTICATED`: por ejemplo,
+  el tópico no existe o falta el rol de publicador), el mensaje queda `failed` en el primer intento, con la alerta
+  `outbound_message_failed` marcada `permanent`. Los errores de red, `UNAVAILABLE`, `DEADLINE_EXCEEDED` y similares siguen con los
+  reintentos. Un mensaje `failed` (por esto o por agotar la ventana) lo vuelve a poner en cola un coordinador con
+  `POST /outbound-messages/:messageId/requeue`, cuando la causa ya se corrigió: es **el mismo mensaje** (mismo `messageId` y
+  payload), así que CRM no recibe un estado duplicado y, por `recordVersion`, uno que llegue tarde no revierte uno más nuevo.
+  Si la causa sigue, el mensaje vuelve a `failed` en segundos. La acción queda en la auditoría administrativa
+  (`outbound_message.requeued`).
+
+### Qué flujo emite cada estado
+
+| `status` | Lo emite | Cuándo (misma transacción que el cambio) |
+|---|---|---|
+| `under_investigation` | `ComplaintCaseCommandsService.startInvestigation` (ES-45) | al iniciar la investigación |
+| `no_return_required`, `not_confirmed`, `authorization_pending` | `ComplaintCaseCommandsService.issueVerdict` (ES-45) | al dictaminar (`request_RMA` da `authorization_pending`) |
+| `authorization_approved`, `authorization_rejected`, `pickup_cancelled` | `RmaAuthorizationService` (ST-308.3) | al aplicar la decisión de Inventarios |
+| `pickup_planned` | `RouteBatchFinalApprovalService` | cuando el coordinador confirma la ruta que incluye el recojo (pasa de `pickup_scheduled` a `assigned`) |
+| `picked_up` | `ReturnPickupService.registerCollection` | cuando el chofer registra el retiro; `changedAt` es el instante del dispositivo |
+| `pickup_failed` | `DispatchStatusService` | cuando el chofer marca `not_delivered` un recojo de reclamo |
+| `receipt_complete`, `receipt_with_differences`, `receipt_rejected` | `WarehouseReceiptIntakeService` | al aplicar `inventory.receipt.confirmed` de un RMA con reclamo; `changedAt` es `receivedAt` |
+
+- **Un recojo que no viene de un reclamo** (un RMA anterior al flujo con caso) no genera avisos: solo se publican los de un RMA
+  con autorización `approved`. Una recepción repetida, una corrección, una huérfana o la de una orden de compra tampoco.
+- **`reasonCode` de `pickup_failed`.** El cambio de estado del chofer no trae causal: se usa la del último incidente que ya
+  registró para ese recojo, con los guiones como guion bajo (`INC-CUST-ABSENT` → `INC_CUST_ABSENT`); si aún no hay incidente (puede
+  sincronizarse después) o su código no cumple el patrón del contrato, `PICKUP_NOT_COLLECTED`. El aviso no se corrige después.
+- **Orden de bloqueo.** Todo flujo que informa a CRM bloquea primero la fila del caso y luego la ruta y el despacho, el mismo
+  orden de los consumidores de ST-308.3, para evitar abrazos mortales. La única excepción es un recojo que entra al lote
+  después de que la aprobación final leyó los casos: su caso se bloquea sin esperar (`NOWAIT`) y, si alguien lo tiene, la
+  aprobación se rechaza (409 `DISPATCH_VERSION_CONFLICT`) para repetirse.
 
 ### Estados públicos
 
@@ -151,9 +179,9 @@ responde se aplican los reintentos de «Publicación y entrega».
 | `authorization_pending` | dictamen `request_RMA` | — |
 | `authorization_approved` | `inventory.return.requested` v2 | `rmaId`, `pickupDispatchId` (se emite solo con la primera aprobación; una versión posterior del RMA no genera otro aviso) |
 | `authorization_rejected` | `inventory.return.authorization_rejected` | `reasonCode` |
-| `pickup_planned` | el recojo quedó planificado | `rmaId`, `pickupDispatchId` |
+| `pickup_planned` | el recojo quedó planificado (la ruta que lo incluye se confirmó) | `rmaId`, `pickupDispatchId` |
 | `picked_up` | la devolución se retiró | `rmaId`, `pickupDispatchId` |
-| `pickup_failed` | el retiro no se pudo hacer | `rmaId`, `pickupDispatchId`, `reasonCode` |
+| `pickup_failed` | el retiro no se pudo hacer | `rmaId`, `pickupDispatchId`, `reasonCode` (la del último incidente del recojo o `PICKUP_NOT_COLLECTED`) |
 | `pickup_cancelled` | `inventory.return.cancelled` aplicado | `rmaId`, `pickupDispatchId`, `reasonCode` |
 | `receipt_complete` | `inventory.receipt.confirmed` con `complete` | `rmaId`, `receiptId`; `pickupDispatchId` si está correlacionado |
 | `receipt_with_differences` | … con `with_differences` | igual |
@@ -199,8 +227,9 @@ No hay interoperabilidad real confirmada con el Inventarios de otro equipo.
 | `dispatch.return_pickup.exception_reported` | Despachos → Inventarios | 1 | outbox | sin emisor |
 | `inventory.receipt.confirmed` | Inventarios → Despachos | 1 | `inventory.receipt.confirmed.dead-letter` | se consume |
 
-- **Outbox** (mensajes de Despachos): reintentos de «Publicación y entrega»; vencidos, el mensaje queda `failed` con
-  alerta. La suscripción y su dead-letter los crea quien consume.
+- **Outbox** (mensajes de Despachos): reintentos de «Publicación y entrega»; vencidos, o ante un rechazo permanente del
+  broker (el tópico no existe, falta el rol), el mensaje queda `failed` con alerta, y un coordinador lo reprocesa con
+  `POST /outbound-messages/:messageId/requeue` cuando la causa se corrige. La suscripción y su dead-letter los crea quien consume.
 - **Dead-letter** (mensajes de Inventarios): el que no cumple el esquema va ahí con el detalle; el que falla al
   procesarse se reintenta y, agotadas las entregas de la suscripción (5 en el entorno local), también.
 - Para un tópico sin consumidor, el entorno local crea la suscripción y los mensajes quedan retenidos sin procesar.
@@ -265,7 +294,7 @@ completo; si después del tercer intento el pedido continúa incompleto, emite e
 `dispatch.change_requires_attention` con `changeType: incomplete_order` y el `salesOrderId`.
 
 - **Entrega al menos una vez.** Despachos publica por una *outbox* y puede enviar el mismo `messageId` más de una vez (un reintento tras un fallo de confirmación, o una instancia que retoma un mensaje). Quien consume debe ignorar un `messageId` ya procesado y un `recordVersion` menor o igual al almacenado.
-- **Reintentos de los mensajes salientes** (D-54 de `decisiones-planificacion-semiautomatica.md`): si el broker no responde, se reintenta tras 1 s, 2 s y 4 s y luego cada minuto, hasta 4 horas desde que se encoló. Al tercer fallo queda una alerta de demora en la auditoría técnica; vencidas las 4 horas, el mensaje queda `failed` con otra alerta y no se reintenta solo.
+- **Reintentos de los mensajes salientes** (D-54 de `decisiones-planificacion-semiautomatica.md`): si el broker no responde, se reintenta tras 1 s, 2 s y 4 s y luego cada minuto, hasta 4 horas desde que se encoló. Al tercer fallo queda una alerta de demora en la auditoría técnica; vencidas las 4 horas, el mensaje queda `failed` con otra alerta y no se reintenta solo. Un rechazo permanente del broker (el tópico no existe, falta el rol de publicador) deja el mensaje `failed` en el primer intento. Un coordinador reprocesa un `failed` con `POST /outbound-messages/:messageId/requeue` una vez corregida la causa.
 - **Mensajes entrantes inválidos** van a `<tópico>.dead-letter` con `{ originalTopic, rejectedAt, errors, message }`. Si el emisor corrige el mensaje y lo reenvía con el **mismo** `messageId`, se procesa (el rechazo no «quema» el identificador).
 
 ## Decisiones de contrato

@@ -45,6 +45,8 @@ interface FinalApprovalResult extends ApproveFinalRouteBatchResponseDto {
 }
 
 const APPROVAL_REASON = 'Coordinator approved the final route batch';
+/** PostgreSQL `lock_not_available`: what `FOR UPDATE NOWAIT` raises when another transaction holds the row. */
+const LOCK_NOT_AVAILABLE = '55P03';
 
 @Injectable()
 export class RouteBatchFinalApprovalService {
@@ -214,8 +216,10 @@ export class RouteBatchFinalApprovalService {
         detail: { driverId, vehicleId, version: dispatch.version + 1 },
       }, { manager });
       if (dispatch.type === 'warehouse_return_pickup') {
-        // A pickup that joined the batch after the cases were locked has none yet: it is locked now (rare, and the only late lock).
-        const complaint = returnCases.get(dispatch.id) ?? (await this.complaintUpdates.lockCaseOfPickup(manager, dispatch.id));
+        // A pickup that joined the batch after the cases were locked has none yet. The batch and the dispatch are already held here,
+        // so waiting for the case would invert the lock order (and could deadlock with a driver or a receipt that holds the case and
+        // waits for the batch): it is locked without waiting, and if someone holds it the approval is refused to be retried.
+        const complaint = returnCases.get(dispatch.id) ?? (await this.lockLateCase(manager, dispatch.id));
         if (complaint) await this.complaintUpdates.notify(manager, complaint, 'pickup_planned', approvedAt, { pickupDispatchId: dispatch.id });
       }
     }
@@ -237,6 +241,18 @@ export class RouteBatchFinalApprovalService {
       version: approvedVersion,
     };
     return { routeBatchId: batch.id, version: approvedVersion, driverId, vehicleId, dispatchIds, event };
+  }
+
+  /** The case of a pickup that joined the batch after the first read, locked without waiting (see `commitApproval`). */
+  private async lockLateCase(manager: QueryRunner['manager'], dispatchId: number) {
+    try {
+      return await this.complaintUpdates.lockCaseOfPickup(manager, dispatchId, { nowait: true });
+    } catch (error) {
+      if ((error as { code?: unknown }).code === LOCK_NOT_AVAILABLE) {
+        throw new RouteBatchApprovalConflictException('DISPATCH_VERSION_CONFLICT', `Dispatch ${dispatchId} changed during final approval; try again.`);
+      }
+      throw error;
+    }
   }
 
   private assertExpectedVersions(dispatches: DispatchRow[], dto: ApproveFinalRouteBatchDto, routeBatchId: number): void {

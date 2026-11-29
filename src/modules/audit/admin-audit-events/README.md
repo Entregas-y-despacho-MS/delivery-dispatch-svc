@@ -94,6 +94,7 @@ Qué guarda `metadata` según la acción (valores fijos del código, campos decl
 
 | Acción | `metadata` |
 |---|---|
+| `outbound_message.requeued` | ninguna: el request no lleva body y la entidad (`outbound_message`, con el `messageId`) ya la identifica |
 | `user.created` | `roleId` |
 | `user.updated` | `active`. No distingue el reseteo de contraseña por un admin de una edición de datos: `metadata` fija no puede depender del cuerpo |
 | `user.role_changed` | `roleId` |

@@ -157,8 +157,28 @@ describe('RouteBatchFinalApprovalService', () => {
 
       await service.approve(12, request(pickupRow(81)), 9);
 
-      expect(complaintUpdates.lockCaseOfPickup).toHaveBeenCalledWith(manager, 81);
+      expect(complaintUpdates.lockCaseOfPickup).toHaveBeenCalledWith(manager, 81, { nowait: true });
       expect(complaintUpdates.notify).toHaveBeenCalledWith(manager, returnCase(81), 'pickup_planned', expect.any(Date), { pickupDispatchId: 81 });
+    });
+
+    it('refuses the approval, to be retried, when the case of a late pickup is held by someone else, instead of waiting for it', async () => {
+      const { service, runner, events, complaintUpdates } = createHarness({ dispatches: [pickupRow(81)] });
+      complaintUpdates.lockCaseOfPickup.mockRejectedValueOnce(Object.assign(new Error('could not obtain lock on row'), { code: '55P03' }));
+
+      await expect(service.approve(12, request(pickupRow(81)), 9)).rejects.toMatchObject({
+        response: { error: 'DISPATCH_VERSION_CONFLICT', message: expect.stringContaining('Dispatch 81') },
+      });
+
+      expect(runner.rollbackTransaction).toHaveBeenCalled();
+      expect(runner.commitTransaction).not.toHaveBeenCalled();
+      expect(events.emit).not.toHaveBeenCalled();
+    });
+
+    it('does not hide any other failure of the late lock', async () => {
+      const { service, complaintUpdates } = createHarness({ dispatches: [pickupRow(81)] });
+      complaintUpdates.lockCaseOfPickup.mockRejectedValueOnce(Object.assign(new Error('connection lost'), { code: '08006' }));
+
+      await expect(service.approve(12, request(pickupRow(81)), 9)).rejects.toThrow('connection lost');
     });
 
     it('queues nothing when the approval is refused', async () => {

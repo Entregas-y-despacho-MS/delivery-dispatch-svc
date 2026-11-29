@@ -256,11 +256,12 @@ describe('DispatchStatusService.update', () => {
             expect(ctx.complaintUpdates.notify).not.toHaveBeenCalled();
         });
 
-        it('tells nothing when the pickup starts its stop: only a failure is reported', async () => {
+        it('tells nothing, and does not even lock the case, when the pickup starts its stop: only a failure is reported', async () => {
             const ctx = pickup({ current: DispatchStatusEnum.OUT_FOR_DELIVERY });
 
             await ctx.service.update(12, dto(DispatchStatusEnum.IN_TRANSIT), 7);
 
+            expect(ctx.complaintUpdates.lockCaseOfPickup).not.toHaveBeenCalled();
             expect(ctx.complaintUpdates.notify).not.toHaveBeenCalled();
         });
 

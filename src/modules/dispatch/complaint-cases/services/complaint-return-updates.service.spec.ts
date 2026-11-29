@@ -23,6 +23,17 @@ describe('ComplaintReturnUpdatesService.lockCaseOfPickup', () => {
         expect(params).toEqual([913, 'warehouse_return_pickup']);
     });
 
+    it('waits for the case by default and, only when asked, fails at once if someone holds it (NOWAIT)', async () => {
+        const waiting = setup();
+        const nowait = setup();
+
+        await waiting.service.lockCaseOfPickup(waiting.manager as never, 913);
+        await nowait.service.lockCaseOfPickup(nowait.manager as never, 913, { nowait: true });
+
+        expect((waiting.manager.query.mock.calls[0] as unknown as [string])[0]).not.toContain('NOWAIT');
+        expect((nowait.manager.query.mock.calls[0] as unknown as [string])[0]).toMatch(/FOR UPDATE OF c NOWAIT$/);
+    });
+
     it("only looks at a case whose authorization is still approved, so a cancelled one reports nothing", async () => {
         const { service, manager } = setup();
 

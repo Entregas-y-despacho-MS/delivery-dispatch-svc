@@ -97,8 +97,10 @@ export class DispatchStatusService {
         if (identity.route_batch_id === null) throw new ForbiddenException({ message: 'Dispatch is not assigned to your route.', error: 'INSUFFICIENT_PERMISSIONS' });
 
         // ST-299.3: the case of the RMA of a return pickup is locked before the batch and the dispatch (the order of the
-        // consumers of ST-308.3), so a failed pickup can be told to CRM without risking a deadlock. Null for any other dispatch.
-        const complaint = identity.dispatch_type === RETURN_PICKUP_TYPE ? await this.complaintUpdates.lockCaseOfPickup(manager, dispatchId) : null;
+        // consumers of ST-308.3), so a failed pickup can be told to CRM without risking a deadlock. Only that outcome needs it: no
+        // other status change of a pickup, and no other dispatch, takes the lock (null).
+        const reportsFailure = identity.dispatch_type === RETURN_PICKUP_TYPE && dto.status === DispatchStatusEnum.NOT_DELIVERED;
+        const complaint = reportsFailure ? await this.complaintUpdates.lockCaseOfPickup(manager, dispatchId) : null;
 
         // Locking the batch serializes transitions across its stops, so two concurrent requests
         // cannot make two dispatches `in_transit` at the same time.

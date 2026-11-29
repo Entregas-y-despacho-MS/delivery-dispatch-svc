@@ -64,15 +64,20 @@ const RETURN_CASE_COLUMNS = `c.delivery_complaint_case_id AS complaint_id, c.crm
 export class ComplaintReturnUpdatesService {
     constructor(private readonly updates: ComplaintUpdateOutboxService) {}
 
-    /** Locks the case of the RMA the given return pickup belongs to; `null` when it does not belong to a complaint. */
-    async lockCaseOfPickup(manager: EntityManager, pickupDispatchId: number): Promise<ReturnCase | null> {
+    /**
+     * Locks the case of the RMA the given return pickup belongs to; `null` when it does not belong to a complaint.
+     * With `nowait`, a case that someone else holds is not waited for: the query fails at once with PostgreSQL error `55P03`
+     * (`lock_not_available`). It is for a caller that already holds the route and the dispatch, where waiting for the case would
+     * invert the lock order and could deadlock.
+     */
+    async lockCaseOfPickup(manager: EntityManager, pickupDispatchId: number, options: { nowait?: boolean } = {}): Promise<ReturnCase | null> {
         const [row]: ReturnCaseRow[] = await manager.query(
             `SELECT ${RETURN_CASE_COLUMNS}
                FROM delivery_complaint_cases c
                JOIN dispatches p ON p.source_order_ref = c.rma_id
                JOIN dispatch_types t ON t.dispatch_type_id = p.dispatch_type_id
               WHERE p.dispatch_id = $1 AND t.name = $2 AND c.authorization_status = 'approved'
-                FOR UPDATE OF c`,
+                FOR UPDATE OF c${options.nowait ? ' NOWAIT' : ''}`,
             [pickupDispatchId, RETURN_PICKUP_TYPE],
         );
         return row ? toReturnCase(row) : null;

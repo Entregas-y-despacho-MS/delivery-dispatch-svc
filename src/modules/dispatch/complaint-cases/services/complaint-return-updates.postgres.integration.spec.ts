@@ -180,6 +180,32 @@ describe.skipIf(!PORT)('return updates of a complaint against PostgreSQL (ST-299
         }
     });
 
+    it('with NOWAIT, a case that someone else holds fails at once with lock_not_available instead of waiting for it', async () => {
+        const fx = await newReturn();
+        const holder = dataSource.createQueryRunner();
+        const other = dataSource.createQueryRunner();
+        await holder.connect();
+        await other.connect();
+        try {
+            await holder.startTransaction();
+            await service.lockCaseOfPickup(holder.manager, fx.pickupId);
+            await other.startTransaction();
+
+            const startedAt = Date.now();
+            await expect(service.lockCaseOfPickup(other.manager, fx.pickupId, { nowait: true })).rejects.toMatchObject({ code: '55P03' });
+            expect(Date.now() - startedAt).toBeLessThan(2000);
+            await other.rollbackTransaction();
+
+            await holder.commitTransaction();
+            await other.startTransaction();
+            expect(await service.lockCaseOfPickup(other.manager, fx.pickupId, { nowait: true })).toMatchObject({ complaintId: fx.complaintId });
+            await other.rollbackTransaction();
+        } finally {
+            await holder.release();
+            await other.release();
+        }
+    });
+
     it('queues the update with the RMA and the pickup, and numbers it after the ones the case already has', async () => {
         const fx = await newReturn();
 
