@@ -39,7 +39,7 @@ describe('ComplaintReturnUpdatesService.lockCaseOfPickup', () => {
 
         await service.lockCaseOfPickup(manager as never, 913);
 
-        expect((manager.query.mock.calls[0] as unknown as [string])[0]).toContain("c.authorization_status = 'approved'");
+        expect((manager.query.mock.calls[0] as unknown as [string])[0]).toContain("c.authorization_status IN ('approved', 'cancel_pending')");
     });
 
     it('answers null for a pickup that does not come from a complaint', async () => {
@@ -57,7 +57,7 @@ describe('ComplaintReturnUpdatesService.lockCaseOfRma', () => {
 
         const [sql, params] = manager.query.mock.calls[0] as unknown as [string, unknown[]];
         expect(sql).toContain('FOR UPDATE OF c');
-        expect(sql).toContain("c.authorization_status = 'approved'");
+        expect(sql).toContain("c.authorization_status IN ('approved', 'cancel_pending')");
         expect(params).toEqual(['RMA-2026-000341']);
     });
 
@@ -83,7 +83,7 @@ describe('ComplaintReturnUpdatesService.lockCasesOfBatchPickups', () => {
         const [sql, params] = manager.query.mock.calls[0] as unknown as [string, unknown[]];
         expect(sql).toContain('FOR UPDATE OF c');
         expect(sql).toContain('ORDER BY c.delivery_complaint_case_id');
-        expect(sql).toContain("c.authorization_status = 'approved'");
+        expect(sql).toContain("c.authorization_status IN ('approved', 'cancel_pending')");
         expect(params).toEqual([12, 'warehouse_return_pickup']);
     });
 

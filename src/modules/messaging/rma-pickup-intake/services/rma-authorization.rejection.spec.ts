@@ -76,7 +76,7 @@ describe('RmaAuthorizationService.recordRejection (ST-308.3)', () => {
         expect(record).not.toHaveBeenCalled();
     });
 
-    it.each(['approved', 'cancelled'])('rejects a rejection of a request that is already %s', async (status) => {
+    it.each(['approved', 'cancel_pending', 'cancelled'])('rejects a rejection of a request that is already %s', async (status) => {
         const { service, record, wrote, options } = setup(row({ rma_id: 'RMA-1', authorization_status: status }));
 
         expect(await codeOf(service.recordRejection(rejected, options))).toBe('authorization_already_approved');

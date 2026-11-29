@@ -74,8 +74,9 @@ function createHarness(options: {
     lockCaseOfPickup: vi.fn().mockResolvedValue(null),
     notify: vi.fn().mockResolvedValue({ messageId: 'msg', recordVersion: 1 }),
   };
-  const service = new RouteBatchFinalApprovalService(dataSource as any, capacity as any, events as unknown as EventEmitter2, new RouteBatchResourcesService(), orderEvents as never, manifests as never, complaintUpdates as never);
-  return { service, runner, manager, capacity, events, manifests, complaintUpdates };
+  const returnPickups = { publishStatus: vi.fn().mockResolvedValue(1) };
+  const service = new RouteBatchFinalApprovalService(dataSource as any, capacity as any, events as unknown as EventEmitter2, new RouteBatchResourcesService(), orderEvents as never, manifests as never, complaintUpdates as never, returnPickups as never);
+  return { service, runner, manager, capacity, events, manifests, complaintUpdates, returnPickups };
 }
 
 describe('RouteBatchFinalApprovalService', () => {
@@ -149,6 +150,16 @@ describe('RouteBatchFinalApprovalService', () => {
       await service.approve(12, request(pickupRow(81)), 9);
 
       expect(complaintUpdates.notify).not.toHaveBeenCalled();
+    });
+
+    it('tells Inventory every return pickup was planned, with or without a complaint, but never a delivery (ST-308.4)', async () => {
+      const { service, manager, returnPickups, complaintUpdates } = createHarness({ dispatches: [delivery, pickupRow(81)] });
+
+      await service.approve(12, request(delivery, pickupRow(81)), 9);
+
+      expect(complaintUpdates.notify).not.toHaveBeenCalled(); // no case for it
+      expect(returnPickups.publishStatus).toHaveBeenCalledTimes(1);
+      expect(returnPickups.publishStatus).toHaveBeenCalledWith(manager, { pickupDispatchId: 81, status: 'planned', changedAt: expect.any(Date) });
     });
 
     it('locks the case of a pickup that joined the batch after the cases were read, and still queues it', async () => {

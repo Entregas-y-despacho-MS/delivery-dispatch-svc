@@ -57,7 +57,8 @@ const RETURN_CASE_COLUMNS = `c.delivery_complaint_case_id AS complaint_id, c.crm
  * get a 500). So every caller takes the case lock with `lockCaseOfPickup` / `lockCaseOfRma` **before** it locks the dispatch,
  * in the transaction that changes the pickup, and passes the result to `notify` once the change is made.
  *
- * Only a case whose authorization is still `approved` is returned: a cancelled authorization has no pickup left to report on,
+ * Only a case whose authorization is still alive is returned, `approved` or `cancel_pending` (a cancellation asked for and not confirmed
+ * yet, ST-308.4: the pickup keeps advancing, and CRM must keep hearing it, until Inventory confirms): a cancelled authorization has no pickup left to report on,
  * and a pickup that does not come from a complaint (an RMA flow without a case) yields `null`, so the caller simply skips CRM.
  */
 @Injectable()
@@ -76,11 +77,27 @@ export class ComplaintReturnUpdatesService {
                FROM delivery_complaint_cases c
                JOIN dispatches p ON p.source_order_ref = c.rma_id
                JOIN dispatch_types t ON t.dispatch_type_id = p.dispatch_type_id
-              WHERE p.dispatch_id = $1 AND t.name = $2 AND c.authorization_status = 'approved'
+              WHERE p.dispatch_id = $1 AND t.name = $2 AND c.authorization_status IN ('approved', 'cancel_pending')
                 FOR UPDATE OF c${options.nowait ? ' NOWAIT' : ''}`,
             [pickupDispatchId, RETURN_PICKUP_TYPE],
         );
         return row ? toReturnCase(row) : null;
+    }
+
+    /**
+     * True when Inventory cancelled the RMA of this pickup (its case ended `cancelled`). A pickup already in transit is not cancelled
+     * under the driver (the coordinator is alerted instead), but he must not collect goods of an RMA that no longer exists.
+     * The case is locked by the caller's `lockCaseOfPickup` first or not at all; this is a plain read.
+     */
+    async isRmaCancelled(manager: EntityManager, pickupDispatchId: number): Promise<boolean> {
+        const rows: unknown[] = await manager.query(
+            `SELECT 1
+               FROM delivery_complaint_cases c
+               JOIN dispatches p ON p.source_order_ref = c.rma_id
+              WHERE p.dispatch_id = $1 AND c.authorization_status = 'cancelled'`,
+            [pickupDispatchId],
+        );
+        return rows.length > 0;
     }
 
     /** Locks the case of an RMA by its external id (what a receipt from Inventory carries); `null` when there is none. */
@@ -88,7 +105,7 @@ export class ComplaintReturnUpdatesService {
         const [row]: ReturnCaseRow[] = await manager.query(
             `SELECT ${RETURN_CASE_COLUMNS}
                FROM delivery_complaint_cases c
-              WHERE c.rma_id = $1 AND c.authorization_status = 'approved'
+              WHERE c.rma_id = $1 AND c.authorization_status IN ('approved', 'cancel_pending')
                 FOR UPDATE OF c`,
             [rmaId],
         );
@@ -106,7 +123,7 @@ export class ComplaintReturnUpdatesService {
                FROM delivery_complaint_cases c
                JOIN dispatches p ON p.source_order_ref = c.rma_id
                JOIN dispatch_types t ON t.dispatch_type_id = p.dispatch_type_id
-              WHERE p.route_batch_id = $1 AND t.name = $2 AND c.authorization_status = 'approved'
+              WHERE p.route_batch_id = $1 AND t.name = $2 AND c.authorization_status IN ('approved', 'cancel_pending')
               ORDER BY c.delivery_complaint_case_id
                 FOR UPDATE OF c`,
             [routeBatchId, RETURN_PICKUP_TYPE],

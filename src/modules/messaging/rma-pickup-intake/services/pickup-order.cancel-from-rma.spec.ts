@@ -31,7 +31,7 @@ describe('PickupOrderService.cancelFromRma (ST-308.4)', () => {
         expect(String(lookup[0])).not.toMatch(/FOR UPDATE/i);
         expect(lookup[1]).toEqual(['RMA-1']);
         expect(cancellations.cancelByInventory).toHaveBeenCalledWith(options.manager, 40, {
-            reasonCode: 'CUSTOMER_WITHDREW', occurredAt: new Date('2026-11-28T16:00:00Z'), recordVersion: 3, cancellationRequestId: data.cancellationRequestId,
+            rmaId: 'RMA-1', reasonCode: 'CUSTOMER_WITHDREW', occurredAt: new Date('2026-11-28T16:00:00Z'), recordVersion: 3, cancellationRequestId: data.cancellationRequestId,
         });
         expect(sqlOf(query, 'INSERT INTO')).toHaveLength(0);
     });

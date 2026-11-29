@@ -500,13 +500,13 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
             expect(await outboxOf(complaint.crmCaseId)).toHaveLength(2);
         });
 
-        it('a stop on the street is left as it is and the coordinator is alerted, but Inventory cancelled the RMA: the case ends cancelled and CRM hears it', async () => {
+        it('a stop the driver is already at (in_transit) is left as it is and the coordinator is alerted, but Inventory cancelled the RMA: the case ends cancelled and CRM hears it', async () => {
             const { complaint, rmaId, stop } = await approved();
-            await manager().query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = $2`, [batchId, stop.dispatch_id]);
+            await manager().query(`UPDATE dispatches SET route_batch_id = $1, dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = 'in_transit') WHERE dispatch_id = $2`, [batchId, stop.dispatch_id]);
 
             await cancel(rmaId);
 
-            expect((await pickupsOf(rmaId))[0].status).toBe('pickup_scheduled');
+            expect((await pickupsOf(rmaId))[0].status).toBe('in_transit');
             expect((await statusOf(complaint.complaintId)).authorization_status).toBe('cancelled');
             expect((await outboxOf(complaint.crmCaseId)).map((u) => u.data.status)).toEqual(['authorization_approved', 'pickup_cancelled']);
             expect(await eventTypes(stop.dispatch_id)).toEqual(['created_from_rma', 'change_requires_attention']);
@@ -515,9 +515,9 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
 
         it('after that the coordinator is no longer blocked: the case is not an approved RMA, so a stop that can still be cancelled by hand can be', async () => {
             const { complaint, rmaId, stop } = await approved();
-            await manager().query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = $2`, [batchId, stop.dispatch_id]);
+            await manager().query(`UPDATE dispatches SET route_batch_id = $1, dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = 'in_transit') WHERE dispatch_id = $2`, [batchId, stop.dispatch_id]);
             await cancel(rmaId);
-            await manager().query(`UPDATE dispatches SET route_batch_id = NULL WHERE dispatch_id = $1`, [stop.dispatch_id]);
+            await manager().query(`UPDATE dispatches SET route_batch_id = NULL, dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = 'pickup_scheduled') WHERE dispatch_id = $1`, [stop.dispatch_id]);
 
             const direct = (cancellations as unknown as { apply: (...args: unknown[]) => Promise<{ result: { status: string } }> })
                 .apply(manager(), stop.dispatch_id, { reason: 'The coordinator closes it.' }, complaint.userId, 'warehouse_return_pickup', new Date());
@@ -622,6 +622,48 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
             expect((await outboxOf(complaint.crmCaseId)).map((u) => u.data.status)).toEqual(['authorization_approved', 'pickup_cancelled']);
         });
 
+        it('keeps the instant Inventory sent in the history the reporting views read, and the RMA in the event; only closed_at is clamped', async () => {
+            const { rmaId, stop } = await approved();
+            const future = new Date(Date.now() + 5 * 24 * 3600_000).toISOString();
+
+            await cancel(rmaId, { cancelledAt: future });
+
+            const [event] = (await manager().query(
+                `SELECT metadata, created_at FROM dispatch_events WHERE dispatch_id = $1 AND event_type = 'cancelled_from_rma'`, [stop.dispatch_id],
+            )) as { metadata: { cancelledAt: string; rmaId: string }; created_at: Date }[];
+            expect(event.metadata).toMatchObject({ cancelledAt: future, rmaId });
+            expect(new Date(event.created_at).toISOString()).toBe(future);
+            const [{ closed_at }] = (await manager().query(`SELECT closed_at FROM dispatches WHERE dispatch_id = $1`, [stop.dispatch_id])) as { closed_at: Date }[];
+            expect(new Date(closed_at).getTime()).toBeLessThanOrEqual(Date.now());
+        });
+
+        describe.each(['incident', 'not_delivered'])('a failed pickup (%s) in a route already on the street', (failed) => {
+            const askToCancel = async (dispatchId: number, userId: number) =>
+                await (requests as unknown as { apply: (...args: unknown[]) => Promise<Record<string, unknown>> }).apply(manager(), dispatchId, { reason: 'The customer withdrew.' }, userId, new Date());
+            const fail = async (dispatchId: number) =>
+                await manager().query(
+                    `UPDATE dispatches SET route_batch_id = $1, dispatch_status_id = (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = $3) WHERE dispatch_id = $2`,
+                    [batchId, dispatchId, failed],
+                );
+
+            it('can be asked to cancel, and Inventory confirming cancels it: it stays in its route, Inventory and CRM hear it', async () => {
+                const { complaint, rmaId, stop } = await approved();
+                await fail(stop.dispatch_id);
+
+                const request = await askToCancel(stop.dispatch_id, complaint.userId);
+                await cancel(rmaId, { authorizationRequestId: complaint.authorizationRequestId, cancellationRequestId: request.cancellationRequestId });
+
+                expect(request).toMatchObject({ cancellationStatus: 'cancel_pending', pickupStatus: failed });
+                expect((await pickupsOf(rmaId))[0]).toMatchObject({ dispatch_id: stop.dispatch_id, status: 'cancelled', route_batch_id: batchId });
+                expect((await statusOf(complaint.complaintId)).authorization_status).toBe('cancelled');
+                const toInventory = (await manager().query(
+                    `SELECT payload->'data'->>'status' AS status FROM outbound_messages WHERE type = 'dispatch.return_pickup.status_changed' AND payload->'data'->>'rmaId' = $1`, [rmaId],
+                )) as { status: string }[];
+                expect(toInventory.map((m) => m.status)).toEqual(['cancelled']);
+                expect((await outboxOf(complaint.crmCaseId)).map((u) => u.data.status)).toEqual(['authorization_approved', 'pickup_cancelled']);
+            });
+        });
+
         describe('the coordinator asks Inventory to cancel (cancel_pending)', () => {
             const ask = async (dispatchId: number, userId: number) =>
                 await (requests as unknown as { apply: (...args: unknown[]) => Promise<Record<string, unknown>> }).apply(manager(), dispatchId, { reason: 'The customer withdrew.' }, userId, new Date());
@@ -649,6 +691,16 @@ describe.skipIf(!PORT)('RMA approval and versioned update against PostgreSQL (ST
                 const [done] = (await manager().query(`SELECT authorization_status, cancellation_request_id FROM delivery_complaint_cases WHERE delivery_complaint_case_id = $1`, [complaint.complaintId])) as { authorization_status: string; cancellation_request_id: string }[];
                 expect(done).toEqual({ authorization_status: 'cancelled', cancellation_request_id: request.cancellationRequestId });
                 expect((await outboxOf(complaint.crmCaseId)).map((u) => u.data.status)).toEqual(['authorization_approved', 'pickup_cancelled']);
+            });
+
+            it('a rejection cannot undo an authorization whose cancellation is pending', async () => {
+                const { complaint, stop } = await approved();
+                await ask(stop.dispatch_id, complaint.userId);
+
+                const error = await reject(complaint.authorizationRequestId).catch((e: unknown) => e);
+
+                expect((error as RejectedMessageException).reasonCode).toBe('authorization_already_approved');
+                expect((await statusOf(complaint.complaintId)).authorization_status).toBe('cancel_pending');
             });
 
             it('asking twice sends one request', async () => {

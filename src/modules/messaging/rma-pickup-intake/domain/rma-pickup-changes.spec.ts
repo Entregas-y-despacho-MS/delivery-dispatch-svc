@@ -21,6 +21,20 @@ describe('describeRmaChanges (ST-308.4)', () => {
         expect(describeRmaChanges(current, packages, data)).toEqual({});
     });
 
+    it('the same point with more decimals than the 6 the database keeps is not a change, and going back to it is a plain no-change', () => {
+        const moreDecimals = { ...data, pickupAddress: { ...data.pickupAddress, location: { latitude: -17.7800004, longitude: -63.1800003 } } };
+
+        expect(describeRmaChanges(current, packages, moreDecimals)).toEqual({});
+        expect(describeRmaChanges(current, packages, { ...data, pickupAddress: { ...data.pickupAddress, location: { latitude: -17.78001, longitude: -63.18 } } })).toHaveProperty('address');
+    });
+
+    it('a tie at the 7th decimal rounds away from zero like the database, also for the negative coordinates of Bolivia', () => {
+        const stored = { ...current, delivery_latitude: -17.123457, delivery_longitude: -63.123457 };
+        const tie = { ...data, pickupAddress: { ...data.pickupAddress, location: { latitude: -17.1234565, longitude: -63.1234565 } } };
+
+        expect(describeRmaChanges(stored, packages, tie)).not.toHaveProperty('address');
+    });
+
     it('a new address is reported with the old and the new one, and nothing else', () => {
         const changes = describeRmaChanges(current, packages, { ...data, pickupAddress: { line: 'Calle Nueva 5', location: { latitude: -17.8, longitude: -63.2 } } });
 

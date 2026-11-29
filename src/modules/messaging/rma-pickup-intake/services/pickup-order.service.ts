@@ -319,6 +319,7 @@ export class PickupOrderService {
             );
         }
         const outcome = await this.cancellations.cancelByInventory(this.manager(options), row.dispatch_id, {
+            rmaId: data.rmaId,
             reasonCode: data.reasonCode,
             occurredAt: new Date(data.cancelledAt),
             recordVersion: data.recordVersion,

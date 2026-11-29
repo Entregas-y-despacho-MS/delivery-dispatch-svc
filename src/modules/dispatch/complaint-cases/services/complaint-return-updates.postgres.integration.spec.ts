@@ -126,6 +126,37 @@ describe.skipIf(!PORT)('return updates of a complaint against PostgreSQL (ST-299
         expect(byRma).toEqual(expected);
     });
 
+    it('keeps finding the case while its cancellation is pending, so the pickup keeps advancing and CRM keeps hearing it (ST-308.4)', async () => {
+        const fx = await newReturn();
+        await dataSource.query(
+            `UPDATE delivery_complaint_cases
+                SET authorization_status = 'cancel_pending', cancellation_request_id = $2, cancellation_requested_at = NOW(),
+                    cancellation_reason_code = 'COORD_CANCELLED', cancellation_record_version = 1
+              WHERE delivery_complaint_case_id = $1`,
+            [fx.complaintId, randomUUID()],
+        );
+
+        const byPickup = await inTransaction((manager) => service.lockCaseOfPickup(manager, fx.pickupId));
+        const byRma = await inTransaction((manager) => service.lockCaseOfRma(manager, fx.rmaId));
+        const byBatch = await inTransaction(async (manager) => {
+            await manager.query(`UPDATE dispatches SET route_batch_id = $1 WHERE dispatch_id = $2`, [batchId, fx.pickupId]);
+            return await service.lockCasesOfBatchPickups(manager, batchId);
+        });
+
+        expect(byPickup).toMatchObject({ complaintId: fx.complaintId });
+        expect(byRma).toMatchObject({ complaintId: fx.complaintId });
+        expect(byBatch.get(fx.pickupId)).toMatchObject({ complaintId: fx.complaintId });
+        expect(await inTransaction((manager) => service.isRmaCancelled(manager, fx.pickupId))).toBe(false);
+    });
+
+    it('tells that Inventory cancelled the RMA only when the case ended cancelled', async () => {
+        const cancelled = await newReturn({ authorizationStatus: 'cancelled' });
+        const alive = await newReturn();
+
+        expect(await inTransaction((manager) => service.isRmaCancelled(manager, cancelled.pickupId))).toBe(true);
+        expect(await inTransaction((manager) => service.isRmaCancelled(manager, alive.pickupId))).toBe(false);
+    });
+
     it('answers null for a pickup without a complaint, a dispatch that is not a pickup and a cancelled authorization', async () => {
         const cancelled = await newReturn({ authorizationStatus: 'cancelled' });
         const lonely = await newReturn({ withPickup: true });

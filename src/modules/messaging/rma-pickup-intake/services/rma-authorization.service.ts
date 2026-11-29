@@ -142,7 +142,9 @@ export class RmaAuthorizationService {
         if (!complaint) {
             throw reject('unknown_authorization', '/data/authorizationRequestId', 'unknownAuthorization', `Unknown authorization request ${data.authorizationRequestId}.`);
         }
-        if (complaint.authorizationStatus === 'approved' || complaint.authorizationStatus === 'cancelled') {
+        // `cancel_pending` is an approved RMA whose cancellation was asked for: it has an RMA, so it cannot be rejected either (the
+        // `CHECK` of the case would refuse the write and the message would be redelivered to the dead-letter for no reason).
+        if (complaint.authorizationStatus === 'approved' || complaint.authorizationStatus === 'cancel_pending' || complaint.authorizationStatus === 'cancelled') {
             throw reject('authorization_already_approved', '/data/authorizationRequestId', 'alreadyApproved', 'Inventory already approved this authorization request.');
         }
         const alreadyRejected = complaint.authorizationStatus === 'rejected';

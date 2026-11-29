@@ -35,6 +35,12 @@ export interface CurrentRmaPackage {
 }
 
 const num = (value: number | string | null | undefined): number | null => (value === null || value === undefined ? null : Number(value));
+/** The database keeps coordinates with 6 decimals (`NUMERIC(9,6)`): the same point with more decimals is not a change. */
+const coordinate = (value: number | string | null | undefined): number | null => {
+    const parsed = num(value);
+    // Ties round away from zero, as PostgreSQL does (Bolivia has negative coordinates: Math.round alone rounds -x.5 towards zero).
+    return parsed === null ? null : (Math.sign(parsed) * Math.round(Math.abs(parsed) * 1e6)) / 1e6;
+};
 const text = (value: string | null | undefined): string | null => (value === undefined || value === null || value === '' ? null : value);
 const day = (value: Date | string | null | undefined): string | null => (value === null || value === undefined ? null : new Date(value).toISOString().slice(0, 10));
 const same = (a: unknown, b: unknown): boolean => JSON.stringify(a) === JSON.stringify(b);
@@ -64,8 +70,8 @@ export function describeRmaChanges(current: CurrentRmaPickup | null, currentPack
         address: {
             line: data.pickupAddress.line,
             reference: text(data.pickupAddress.reference),
-            latitude: data.pickupAddress.location?.latitude ?? null,
-            longitude: data.pickupAddress.location?.longitude ?? null,
+            latitude: coordinate(data.pickupAddress.location?.latitude),
+            longitude: coordinate(data.pickupAddress.location?.longitude),
         },
         contact: { name: data.contact.name, phone: data.contact.phone, email: text(data.contact.email) },
         warehouse: data.warehouseId,
@@ -76,8 +82,8 @@ export function describeRmaChanges(current: CurrentRmaPickup | null, currentPack
         address: {
             line: text(current?.delivery_address),
             reference: text(current?.delivery_reference),
-            latitude: num(current?.delivery_latitude),
-            longitude: num(current?.delivery_longitude),
+            latitude: coordinate(current?.delivery_latitude),
+            longitude: coordinate(current?.delivery_longitude),
         },
         contact: { name: text(current?.contact_name), phone: text(current?.contact_phone), email: text(current?.contact_email) },
         warehouse: current?.warehouse_code ?? null,
