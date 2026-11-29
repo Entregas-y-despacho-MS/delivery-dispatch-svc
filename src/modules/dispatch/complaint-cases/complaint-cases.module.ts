@@ -3,6 +3,7 @@ import { OutboundMessagesModule } from '../../messaging/outbound-messages/outbou
 import { ComplaintCasesController } from './controllers/complaint-cases.controller.js';
 import { ComplaintCaseCommandsService } from './services/complaint-case-commands.service.js';
 import { ComplaintCasesService } from './services/complaint-cases.service.js';
+import { ComplaintReturnUpdatesService } from './services/complaint-return-updates.service.js';
 import { ComplaintUpdateOutboxService } from './services/complaint-update-outbox.service.js';
 
 // ST-45.2: complaint inbox (read side) and its three commands. Both run raw SQL through the DataSource; the
@@ -11,7 +12,7 @@ import { ComplaintUpdateOutboxService } from './services/complaint-update-outbox
 @Module({
     imports:     [OutboundMessagesModule],
     controllers: [ComplaintCasesController],
-    providers:   [ComplaintCasesService, ComplaintCaseCommandsService, ComplaintUpdateOutboxService],
-    exports:     [ComplaintCasesService, ComplaintCaseCommandsService, ComplaintUpdateOutboxService],
+    providers:   [ComplaintCasesService, ComplaintCaseCommandsService, ComplaintUpdateOutboxService, ComplaintReturnUpdatesService],
+    exports:     [ComplaintCasesService, ComplaintCaseCommandsService, ComplaintUpdateOutboxService, ComplaintReturnUpdatesService],
 })
 export class ComplaintCasesModule {}
