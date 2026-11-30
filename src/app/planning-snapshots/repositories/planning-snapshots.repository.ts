@@ -59,20 +59,23 @@ const CUTOFF_SELECT = `
 
 const ref = (id: number | null, name: string | null): { id: number; name: string } | null => (id === null || name === null ? null : { id, name });
 
-/** Read side of the planning snapshots (ST-302.2, ES-302). Nothing here writes, and nothing reads today's statuses to rebuild a past universe. */
+/**
+ * Read side of the planning snapshots (ST-302.2, ES-302). Nothing here writes, and nothing reads today's statuses to rebuild a past universe.
+ * It reads only the cutoffs of the planning runs; the fixed cutoff of the confirmation deadline has its own report.
+ */
 @Injectable()
 export class PlanningSnapshotsRepository {
     constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
     async findCutoffsOfDay(date: string): Promise<CutoffRow[]> {
         return await this.dataSource.query(
-            `${CUTOFF_SELECT} WHERE c.shift_date = $1::date GROUP BY c.planning_cutoff_id ORDER BY c.cutoff_at, c.planning_cutoff_id`,
+            `${CUTOFF_SELECT} WHERE c.shift_date = $1::date AND c.cutoff_kind = 'planning_run' GROUP BY c.planning_cutoff_id ORDER BY c.cutoff_at, c.planning_cutoff_id`,
             [date],
         );
     }
 
     async findCutoff(id: number): Promise<CutoffRow | null> {
-        const [row]: CutoffRow[] = await this.dataSource.query(`${CUTOFF_SELECT} WHERE c.planning_cutoff_id = $1 GROUP BY c.planning_cutoff_id`, [id]);
+        const [row]: CutoffRow[] = await this.dataSource.query(`${CUTOFF_SELECT} WHERE c.planning_cutoff_id = $1 AND c.cutoff_kind = 'planning_run' GROUP BY c.planning_cutoff_id`, [id]);
         return row ?? null;
     }
 

@@ -81,12 +81,7 @@ export async function withEventPurge(
                 `SELECT route_manifest_id FROM route_manifests
                   WHERE route_batch_id = ANY($2::int[]) OR route_batch_id IN (${suiteBatches})
                      OR driver_id IN (${suiteUsers}) OR actor_user_id IN (${suiteUsers})`;
-            await manager.query(
-                `DELETE FROM route_manifest_stops WHERE dispatch_id IN (${suiteDispatches}) OR route_manifest_id IN (${suiteManifests})`,
-                params,
-            );
-            await manager.query(`DELETE FROM route_manifests WHERE route_manifest_id IN (${suiteManifests})`, params);
-
+            // The snapshot rows go first: since the fixed cutoff they point to the confirmed manifest of their route.
             const suiteItems =
                 `SELECT planning_cutoff_dispatch_id FROM planning_cutoff_dispatches
                   WHERE dispatch_id IN (${suiteDispatches}) OR route_batch_id = ANY($2::int[]) OR route_batch_id IN (${suiteBatches})`;
@@ -102,6 +97,12 @@ export async function withEventPurge(
                     AND NOT EXISTS (SELECT 1 FROM planning_cutoff_dispatches i WHERE i.planning_cutoff_id = c.planning_cutoff_id)`,
                 [cutoffs.map(({ id }) => id)],
             );
+
+            await manager.query(
+                `DELETE FROM route_manifest_stops WHERE dispatch_id IN (${suiteDispatches}) OR route_manifest_id IN (${suiteManifests})`,
+                params,
+            );
+            await manager.query(`DELETE FROM route_manifests WHERE route_manifest_id IN (${suiteManifests})`, params);
         }
         if (cleanup) await cleanup(manager);
     });
