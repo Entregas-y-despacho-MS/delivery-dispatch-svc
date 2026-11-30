@@ -95,9 +95,11 @@ export class KpiRulesController {
         validation: true,
         errors: [
             { code: 'INVALID_KPI_RULE_LIMITS', message: 'For an indicator that improves upward, the critical limit must not be above the target.' },
+            { code: 'INVALID_KPI_RULE_LIMITS', message: 'A percentage target and critical limit cannot exceed 100.' },
             { code: 'INVALID_KPI_RULE_ALERT', message: 'The extra alert needs both the number of events and the days of its window, or neither.' },
             { code: 'INVALID_KPI_RULE_SCOPE', message: 'An exception for a zone needs a justification.' },
             { code: 'INVALID_KPI_RULE_DATE', message: 'A rule cannot start in the past.' },
+            { code: 'INVALID_KPI_RULE_DATE', message: 'A new version cannot start before the open one.' },
         ],
         example: ['targetValue must be a number with at most two decimals.', 'changeReason must not be empty.'],
     })
@@ -124,7 +126,7 @@ export class KpiRulesController {
     })
     @ApiParam({ name: 'code', type: String, description: 'Code of the indicator, e.g. delivery_promise_compliance' })
     @ApiOkResponse({ type: KpiRuleRetiredDto })
-    @ApiBadRequests({ validation: true, errors: [{ code: 'INVALID_KPI_RULE_DATE', message: 'A rule cannot be closed in the past.' }], example: ['reason must not be empty.'] })
+    @ApiBadRequests({ validation: true, errors: [{ code: 'INVALID_KPI_RULE_DATE', message: 'A rule cannot be closed in the past.' }, { code: 'INVALID_KPI_RULE_DATE', message: 'The rule cannot end before it starts.' }], example: ['reason must not be empty.'] })
     @ApiNotFound({ code: 'KPI_NOT_FOUND', message: 'KPI not found.' }, { code: 'KPI_RULE_NOT_FOUND', message: 'The indicator has no open rule in that scope.' })
     @ApiUnauthorized({ code: 'INVALID_TOKEN', message: 'Invalid or expired token.' })
     @ApiForbidden({ code: 'INSUFFICIENT_PERMISSIONS', message: 'You do not have permission to perform this action.' }, { code: 'KPI_RULE_EDIT_NOT_ALLOWED', message: 'You are not allowed to edit the rules of this indicator.' })

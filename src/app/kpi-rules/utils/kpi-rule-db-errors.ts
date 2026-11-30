@@ -1,5 +1,5 @@
 import { QueryFailedError } from 'typeorm';
-import { InvalidKpiRuleDateException, InvalidKpiRuleLimitsException, KpiRuleOverlapException } from '../exceptions/index.js';
+import { InvalidKpiRuleDateException, InvalidKpiRuleLimitsException, InvalidKpiRuleScopeException, KpiRuleNotFoundException, KpiRuleOverlapException } from '../exceptions/index.js';
 
 const PREFIX = /^kpi_rule_versions:\s*/;
 
@@ -11,6 +11,10 @@ export function mapKpiRuleWriteError(error: unknown): Error | null {
     if (!(error instanceof QueryFailedError)) return null;
     const driver = error.driverError as { code?: string; message?: string; constraint?: string } | undefined;
     if (driver?.code === '23P01') return new KpiRuleOverlapException();
+    // A zone or a user deleted between the check and the write.
+    if (driver?.code === '23503') return new InvalidKpiRuleScopeException('A zone or a user of the request no longer exists.');
+    // Somebody closed the version first: there is nothing open to close any more (this message has no `kpi_rule_versions:` prefix).
+    if (driver?.code === 'P0001' && /only an open version can be closed/.test(driver.message ?? '')) return new KpiRuleNotFoundException();
     if (driver?.code === 'P0001' && PREFIX.test(driver.message ?? '')) {
         const message = (driver.message ?? '').replace(PREFIX, '');
         const isLimit = /percentage|critical limit/.test(message);

@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiExtraModels, ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { KpiBetterDirection, KpiStatus, KpiStatusReason } from '../domain/kpi-status.js';
 
 export class KpiRuleDto {
@@ -8,10 +8,10 @@ export class KpiRuleDto {
     @ApiProperty({ type: 'integer', nullable: true, description: 'Delivery zone of the exception; null is the global rule' })
     deliveryZoneId!: number | null;
 
-    @ApiProperty({ type: 'number', format: 'double', minimum: 0, description: 'On target: at least (higher is better) or at most (lower is better) this value, in the unit of the indicator' })
+    @ApiProperty({ type: 'number', format: 'double', minimum: 0, maximum: 99999999.99, description: 'On target: at least (higher is better) or at most (lower is better) this value, in the unit of the indicator' })
     targetValue!: number;
 
-    @ApiProperty({ type: 'number', format: 'double', minimum: 0, description: 'Critical limit, on the worse side of the target: critical beyond it, warning between both. Equal to the target means no warning band' })
+    @ApiProperty({ type: 'number', format: 'double', minimum: 0, maximum: 99999999.99, description: 'Critical limit, on the worse side of the target: critical beyond it, warning between both. Equal to the target means no warning band' })
     criticalValue!: number;
 
     @ApiProperty({ type: 'integer', minimum: 1, description: 'Smallest sample that is judged against the target; below it the status is «Sin datos»' })
@@ -39,6 +39,7 @@ export class KpiRuleDto {
     validTo!: string | null;
 }
 
+@ApiExtraModels(KpiRuleDto)
 export class KpiRuleItemDto {
     @ApiProperty({ type: String, example: 'delivery_promise_compliance', description: 'Stable code of the indicator. Its formula, direction, unit and population are fixed, not editable fields' })
     code!: string;
@@ -52,7 +53,7 @@ export class KpiRuleItemDto {
     @ApiProperty({ type: String, enum: ['percent', 'per_100_vehicle_days', 'days'], description: 'Unit of the value. Fixed per indicator' })
     unit!: string;
 
-    @ApiProperty({ type: () => KpiRuleDto, nullable: true, description: 'Rule in force on `day`; null means the indicator is only informative' })
+    @ApiProperty({ allOf: [{ $ref: getSchemaPath(KpiRuleDto) }], nullable: true, description: 'Rule in force on `day`; null means the indicator is only informative' })
     rule!: KpiRuleDto | null;
 }
 
@@ -75,11 +76,12 @@ export class KpiRuleActorDto {
     username!: string | null;
 }
 
+@ApiExtraModels(KpiRuleDto, KpiRuleActorDto)
 export class KpiRuleHistoryEntryDto {
     @ApiProperty({ type: () => KpiRuleDto, description: 'The rule this entry created (the new rule)' })
     rule!: KpiRuleDto;
 
-    @ApiProperty({ type: () => KpiRuleDto, nullable: true, description: 'The rule it replaced, same indicator and scope (the previous rule); null for the first one' })
+    @ApiProperty({ allOf: [{ $ref: getSchemaPath(KpiRuleDto) }], nullable: true, description: 'The rule it replaced, same indicator and scope (the previous rule); null for the first one' })
     previous!: KpiRuleDto | null;
 
     @ApiProperty({ type: 'integer', nullable: true, description: 'ID of the replaced version' })
@@ -91,7 +93,7 @@ export class KpiRuleHistoryEntryDto {
     @ApiProperty({ type: String, format: 'date-time', description: 'When the rule was set (UTC)' })
     createdAt!: Date;
 
-    @ApiProperty({ type: () => KpiRuleActorDto, nullable: true, description: 'Who closed it (replacing or retiring it); null while open' })
+    @ApiProperty({ allOf: [{ $ref: getSchemaPath(KpiRuleActorDto) }], nullable: true, description: 'Who closed it (replacing or retiring it); null while open' })
     closedBy!: KpiRuleActorDto | null;
 
     @ApiProperty({ type: String, format: 'date-time', nullable: true, description: 'When it was closed (UTC); null while open' })
@@ -123,6 +125,7 @@ export class KpiRuleRetiredDto {
     validTo!: string;
 }
 
+@ApiExtraModels(KpiRuleActorDto)
 export class KpiRuleEditorDto {
     @ApiProperty({ type: 'integer', description: 'Permission ID' })
     id!: number;
@@ -145,7 +148,7 @@ export class KpiRuleEditorDto {
     @ApiProperty({ type: String, format: 'date-time', description: 'When it was granted (UTC)' })
     grantedAt!: Date;
 
-    @ApiProperty({ type: () => KpiRuleActorDto, nullable: true, description: 'Who revoked it; null while in force' })
+    @ApiProperty({ allOf: [{ $ref: getSchemaPath(KpiRuleActorDto) }], nullable: true, description: 'Who revoked it; null while in force' })
     revokedBy!: KpiRuleActorDto | null;
 
     @ApiProperty({ type: String, nullable: true, description: 'Why it was revoked; null while in force' })
@@ -163,6 +166,7 @@ export class KpiRuleMyPermissionsDto {
     kpiCodes!: string[];
 }
 
+@ApiExtraModels(KpiRuleDto)
 export class KpiEvaluationDto {
     @ApiProperty({ type: String, description: 'Code of the indicator' })
     code!: string;
@@ -197,6 +201,6 @@ export class KpiEvaluationDto {
     @ApiProperty({ type: 'integer', nullable: true, description: 'Version of the rule that decided; null when there was none' })
     ruleVersionId!: number | null;
 
-    @ApiProperty({ type: () => KpiRuleDto, nullable: true, description: 'The rule that decided; null when there was none' })
+    @ApiProperty({ allOf: [{ $ref: getSchemaPath(KpiRuleDto) }], nullable: true, description: 'The rule that decided; null when there was none' })
     rule!: KpiRuleDto | null;
 }

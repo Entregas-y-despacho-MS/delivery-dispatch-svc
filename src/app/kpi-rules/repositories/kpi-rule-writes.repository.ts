@@ -72,7 +72,7 @@ export class KpiRuleWritesRepository {
     constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
     async zoneExists(zoneId: number): Promise<boolean> {
-        const rows: unknown[] = await this.dataSource.query('SELECT 1 FROM delivery_zones WHERE delivery_zone_id = $1', [zoneId]);
+        const rows: unknown[] = await this.dataSource.query('SELECT 1 FROM delivery_zones WHERE delivery_zone_id = $1 AND deleted_at IS NULL', [zoneId]);
         return rows.length > 0;
     }
 

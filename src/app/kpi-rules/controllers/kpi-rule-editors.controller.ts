@@ -59,7 +59,7 @@ export class KpiRuleEditorsController {
         description: 'Lets an active coordinator or supervisor edit the rules of one indicator (global and zone exceptions). It does not change any other permission: the alert thresholds of ES-67 and the settings of ES-310 keep their owners. The grant is recorded with its reason and author. Requires admin role or root.',
     })
     @ApiCreatedResponse({ type: KpiRuleEditorDto })
-    @ApiBadRequests({ validation: true, errors: [{ code: 'INVALID_KPI_RULE_EDITOR', message: 'The user is inactive.' }], example: ['reason must not be empty.'] })
+    @ApiBadRequests({ validation: true, errors: [{ code: 'INVALID_KPI_RULE_EDITOR', message: 'The user is inactive.' }, { code: 'INVALID_KPI_RULE_EDITOR', message: 'The user does not exist.' }, { code: 'INVALID_KPI_RULE_EDITOR', message: 'Only a coordinator or supervisor can be granted permission to edit rules: the administrator and root edit every indicator already.' }], example: ['reason must not be empty.'] })
     @ApiNotFound({ code: 'KPI_NOT_FOUND', message: 'KPI not found.' })
     @ApiConflict({ code: 'KPI_RULE_EDITOR_ALREADY_EXISTS', message: 'The user already has permission to edit the rules of this indicator.' })
     @ApiUnauthorized({ code: 'INVALID_TOKEN', message: 'Invalid or expired token.' })

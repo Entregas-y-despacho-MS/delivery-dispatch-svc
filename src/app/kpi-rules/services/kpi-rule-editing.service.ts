@@ -13,6 +13,7 @@ import {
 } from '../exceptions/index.js';
 import { KpiRuleWritesRepository } from '../repositories/kpi-rule-writes.repository.js';
 import { KpiRulesRepository } from '../repositories/kpi-rules.repository.js';
+import { KpiEventCounters } from './kpi-event-counters.service.js';
 import { mapKpiRuleWriteError } from '../utils/kpi-rule-db-errors.js';
 
 /** Roles that edit the rules of every indicator without a permission row. Root bypasses the role guard and is included here. */
@@ -28,13 +29,14 @@ export class KpiRuleEditingService {
     constructor(
         private readonly reads: KpiRulesRepository,
         private readonly writes: KpiRuleWritesRepository,
+        private readonly counters: KpiEventCounters,
     ) {}
 
     static canEditAll(role: RoleEnum): boolean {
         return EDIT_ALL_ROLES.includes(role);
     }
 
-    /** 403 before anything about the request is looked at (as `PUT /settings/:key` does), so a code that does not exist is not revealed either. */
+    /** 403 before the meaning of the request is looked at (the indicator, the zone, the limits): a code or a zone that does not exist is not revealed to someone who may not edit. The shape of the body is checked earlier, by the validation pipe. */
     async assertCanEdit(actor: AuthUser, code: string): Promise<void> {
         if (KpiRuleEditingService.canEditAll(actor.role)) return;
         if (await this.writes.hasActiveEditorGrant(actor.id, code)) return;
@@ -52,6 +54,10 @@ export class KpiRuleEditingService {
         if (limits) throw new InvalidKpiRuleLimitsException(limits);
         const alert = alertViolation(dto);
         if (alert) throw new InvalidKpiRuleAlertException(alert);
+        // The events of some indicators have no zone (a supplier pickup has none): an extra alert in a zone would never be evaluated.
+        if (zoneId !== null && dto.alertCountThreshold != null && this.counters.for(code)?.supportsZone === false) {
+            throw new InvalidKpiRuleAlertException('The events of this indicator have no zone: its extra alert can only be set in the global rule.');
+        }
 
         const today = todayInOperatingTimeZone();
         if (dto.validFrom < today) throw new InvalidKpiRuleDateException(`A rule cannot start in the past (validFrom ${dto.validFrom}, today ${today}).`);

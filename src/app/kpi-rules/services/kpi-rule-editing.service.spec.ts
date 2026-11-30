@@ -34,7 +34,8 @@ function build(opts: { kpi?: KpiDefinition | null; grant?: boolean; openRule?: K
         findRuleById: vi.fn().mockResolvedValue(open({ ruleVersionId: 77 })),
         closeOpenRule: vi.fn().mockResolvedValue(3),
     };
-    return { reads, writes, service: new KpiRuleEditingService(reads as never, writes as never) };
+    const counters = { for: vi.fn((code: string) => (code === 'pickup_appointment_compliance' ? { supportsZone: false } : code === HIGHER.code ? { supportsZone: true } : null)) };
+    return { reads, writes, counters, service: new KpiRuleEditingService(reads as never, writes as never, counters as never) };
 }
 
 describe('who may edit', () => {
@@ -97,6 +98,22 @@ describe('createVersion — validation', () => {
         const { service } = build({ openRule: open({ validFrom: '2999-02-01' }) });
         await expect(service.createVersion(HIGHER.code, dto({ validFrom: '2020-01-01' }), admin)).rejects.toBeInstanceOf(InvalidKpiRuleDateException);
         await expect(service.createVersion(HIGHER.code, dto({ validFrom: LATER }), admin)).rejects.toBeInstanceOf(InvalidKpiRuleDateException);
+    });
+
+    it('refuses an extra alert in a zone for an indicator whose events have no zone, and accepts it in the global rule', async () => {
+        const pickups: KpiDefinition = { ...HIGHER, kpiId: 6, code: 'pickup_appointment_compliance' };
+        const { writes, service } = build({ kpi: pickups });
+        const zoned = dto({ deliveryZoneId: 4, exceptionJustification: 'Zona rural', alertCountThreshold: 3, alertWindowDays: 7 });
+        await expect(service.createVersion(pickups.code, zoned, admin)).rejects.toBeInstanceOf(InvalidKpiRuleAlertException);
+        expect(writes.insertVersion).not.toHaveBeenCalled();
+        await expect(service.createVersion(pickups.code, dto({ alertCountThreshold: 3, alertWindowDays: 7 }), admin)).resolves.toBeDefined();
+        await expect(service.createVersion(pickups.code, dto({ deliveryZoneId: 4, exceptionJustification: 'Zona rural' }), admin)).resolves.toBeDefined();
+    });
+
+    it('accepts an extra alert in a zone for an indicator with a zone, or one that has no counter yet', async () => {
+        const zoned = dto({ deliveryZoneId: 4, exceptionJustification: 'Zona rural', alertCountThreshold: 3, alertWindowDays: 7 });
+        await expect(build().service.createVersion(HIGHER.code, zoned, admin)).resolves.toBeDefined();
+        await expect(build({ kpi: { ...HIGHER, code: 'rma_receipt_median_days' } }).service.createVersion('rma_receipt_median_days', zoned, admin)).resolves.toBeDefined();
     });
 
     it('is 404 for a zone that does not exist', async () => {

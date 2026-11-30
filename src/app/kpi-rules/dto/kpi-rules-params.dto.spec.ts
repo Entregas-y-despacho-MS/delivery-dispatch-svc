@@ -35,6 +35,18 @@ describe('KpiRuleEvaluateParamsDto', () => {
         expect(errorsOf(KpiRuleEvaluateParamsDto, { sample: '2.5' })).not.toEqual([]);
     });
 
+    it('an empty value or sample is no value, not a 0 that gets judged', () => {
+        const params = plainToInstance(KpiRuleEvaluateParamsDto, { value: '', sample: '' });
+        expect(params.value).toBeUndefined();
+        expect(params.sample).toBeUndefined();
+        expect(validateSync(params)).toEqual([]);
+    });
+
+    it('still rejects text that is not a number', () => {
+        expect(errorsOf(KpiRuleEvaluateParamsDto, { value: 'abc' })).not.toEqual([]);
+        expect(errorsOf(KpiRuleEvaluateParamsDto, { sample: 'abc' })).not.toEqual([]);
+    });
+
     it('limits the length of the unavailable reason', () => {
         expect(errorsOf(KpiRuleEvaluateParamsDto, { unavailableReason: 'x'.repeat(81) })).not.toEqual([]);
     });

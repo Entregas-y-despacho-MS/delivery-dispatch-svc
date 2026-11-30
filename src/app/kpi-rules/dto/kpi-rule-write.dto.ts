@@ -148,7 +148,7 @@ export class FindKpiRuleEditorsParamsDto {
     @Max(INT4_MAX)
     userId?: number;
 
-    @ApiPropertyOptional({ type: Boolean, default: false, description: '`true` also lists the revoked permissions (the history of who could edit). Omitted: only the ones in force' })
+    @ApiPropertyOptional({ type: Boolean, description: '`true` also lists the revoked permissions (the history of who could edit). Omitted: only the ones in force' })
     @IsOptional()
     @Transform(({ value }) => transformToBoolean(value, 'includeRevoked') ?? undefined)
     @IsBoolean()

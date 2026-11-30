@@ -5,6 +5,8 @@ import { INT4_MAX } from '../../../shared/constants/int4.js';
 
 const DATE_MESSAGE = "The 'date' parameter must be a valid date in YYYY-MM-DD format.";
 const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? value.trim() : value);
+/** `?value=` is no value, not a 0: an empty text must not become a number that gets judged. */
+const numberOrUndefined = ({ value }: { value: unknown }) => (value === '' || value === undefined || value === null ? undefined : Number(value));
 
 /** The zone and the day the rule in force is read for. Shared by the list, the history and the evaluation. */
 export class KpiRuleScopeParamsDto {
@@ -37,17 +39,17 @@ export class KpiRuleHistoryParamsDto {
 
 /** The figure to judge against the rule in force: the value of the indicator and the sample behind it. */
 export class KpiRuleEvaluateParamsDto extends KpiRuleScopeParamsDto {
-    @ApiPropertyOptional({ type: 'number', format: 'double', minimum: 0, description: 'Value of the indicator in its unit. Omitted when the indicator has no value (N/D or nothing to measure): the status is then «Sin datos»' })
+    @ApiPropertyOptional({ type: 'number', format: 'double', minimum: 0, maximum: 1_000_000, description: 'Value of the indicator in its unit. Omitted when the indicator has no value (N/D or nothing to measure): the status is then «Sin datos»' })
     @IsOptional()
-    @Type(() => Number)
+    @Transform(numberOrUndefined)
     @IsNumber({ allowNaN: false, allowInfinity: false }, { message: "The 'value' parameter must be a number." })
     @Min(0, { message: "The 'value' parameter must be >= 0." })
     @Max(1_000_000, { message: "The 'value' parameter must be <= 1000000." })
     value?: number;
 
-    @ApiPropertyOptional({ type: 'integer', minimum: 0, default: 0, description: 'Sample size behind `value` (the `n` of the indicator). Below the minimum sample of the rule the value is not judged. Omitted: 0' })
+    @ApiPropertyOptional({ type: 'integer', minimum: 0, description: 'Sample size behind `value` (the `n` of the indicator). Below the minimum sample of the rule the value is not judged. Omitted: 0' })
     @IsOptional()
-    @Type(() => Number)
+    @Transform(numberOrUndefined)
     @IsInt({ message: "The 'sample' parameter must be an integer." })
     @Min(0, { message: "The 'sample' parameter must be >= 0." })
     @Max(INT4_MAX, { message: `The 'sample' parameter must be <= ${INT4_MAX}.` })
