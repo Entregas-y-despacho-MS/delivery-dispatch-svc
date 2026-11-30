@@ -149,6 +149,43 @@ export class ComplaintJourney {
         return request(this.app.getHttpServer()).patch(`/${this.prefix}${path}`).set('Authorization', `Bearer ${this.tokens[role]}`).send(body);
     }
 
+    /** A dispatch a suite found by itself (the pickup of an RMA it approved by hand), so the cleanup removes it. */
+    track(dispatchId: number): void {
+        this.dispatchIds.push(dispatchId);
+    }
+
+    /**
+     * Puts the delivered dispatch of a complaint on a route that is still running, with another stop left to deliver: the
+     * complaint and its return must not wait for that route, nor close it.
+     */
+    async putOnRunningRoute(complaint: Complaint): Promise<{ routeBatchId: number; openDispatchId: number }> {
+        const username = `${this.userPrefix}route_${complaint.key}`;
+        const [{ user_id }] = await this.db.query(
+            `INSERT INTO users (role_id, full_name, username, password_hash, requires_pwd_change, active)
+             VALUES ((SELECT role_id FROM roles WHERE name = 'driver'), 'E2E running route', $1, 'not-a-login', FALSE, TRUE)
+             RETURNING user_id`,
+            [username],
+        );
+        const [{ route_batch_id }] = await this.db.query(
+            `INSERT INTO route_batches (status, driver_id, shift_date, delivery_zone_id)
+             VALUES ('in_execution', $1, DATE '2043-04-01', $2) RETURNING route_batch_id`,
+            [user_id, this.zoneId],
+        );
+        const routeBatchId = Number(route_batch_id);
+        this.batchIds.push(routeBatchId);
+        await this.db.query(`UPDATE dispatches SET route_batch_id = $2, sequence_order = 1 WHERE dispatch_id = $1`, [complaint.dispatchId, routeBatchId]);
+        const [open] = await this.db.query(
+            `INSERT INTO dispatches (dispatch_type_id, dispatch_status_id, source_order_ref, delivery_address, tracking_code, route_batch_id, sequence_order)
+             VALUES ((SELECT dispatch_type_id FROM dispatch_types WHERE name = 'delivery'),
+                     (SELECT dispatch_status_id FROM dispatch_statuses WHERE name = 'assigned'),
+                     $1, $2, next_tracking_code(), $3, 2) RETURNING dispatch_id`,
+            [`SO-${this.tag}-${complaint.key}-OPEN`, this.private.deliveryAddress, routeBatchId],
+        );
+        const openDispatchId = Number(open.dispatch_id);
+        this.dispatchIds.push(openDispatchId);
+        return { routeBatchId, openDispatchId };
+    }
+
     // ---- messages of CRM and Inventory ------------------------------------------------------------------------------
 
     envelope(type: string, source: 'crm' | 'inventory', schemaVersion: number, data: Record<string, unknown>): Envelope {

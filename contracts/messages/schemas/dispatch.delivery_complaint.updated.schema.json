@@ -76,7 +76,7 @@
           "$ref": "../envelope.schema.json#/$defs/entityId"
         },
         "pickupDispatchId": {
-          "description": "Orden de recojo en Despachos, distinta de `dispatchId`.",
+          "description": "Orden de recojo en Despachos, distinta de `dispatchId`. Falta solo en `pickup_cancelled` cuando la cancelación llegó antes de que existiera el recojo.",
           "type": "integer",
           "minimum": 1
         },
@@ -141,8 +141,7 @@
                 "enum": [
                   "pickup_planned",
                   "picked_up",
-                  "pickup_failed",
-                  "pickup_cancelled"
+                  "pickup_failed"
                 ]
               }
             },
@@ -159,6 +158,29 @@
             "required": [
               "rmaId",
               "pickupDispatchId"
+            ]
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "status": {
+                "enum": [
+                  "pickup_cancelled"
+                ]
+              }
+            },
+            "required": [
+              "status"
+            ]
+          },
+          "then": {
+            "properties": {
+              "rmaId": true,
+              "receiptId": false
+            },
+            "required": [
+              "rmaId"
             ]
           }
         },

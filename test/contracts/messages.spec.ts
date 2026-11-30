@@ -548,10 +548,16 @@ describe('contratos de mensajes: reglas de negocio', () => {
       expect(ok('authorization_approved', (d) => { d.receiptId = 'REC-1'; })).toBe(false);
     });
 
-    it.each(pickup)('%s: exige RMA y recojo, y no admite recepción', (status) => {
+    it.each(pickup.filter((status) => status !== 'pickup_cancelled'))('%s: exige RMA y recojo, y no admite recepción', (status) => {
       expect(ok(status, (d) => { delete d.rmaId; })).toBe(false);
       expect(ok(status, (d) => { delete d.pickupDispatchId; })).toBe(false);
       expect(ok(status, (d) => { d.receiptId = 'REC-1'; })).toBe(false);
+    });
+
+    it('pickup_cancelled exige RMA, admite que no haya recojo (cancelación antes de la aprobación) y no admite recepción', () => {
+      expect(ok('pickup_cancelled', (d) => { delete d.rmaId; })).toBe(false);
+      expect(ok('pickup_cancelled', (d) => { delete d.pickupDispatchId; })).toBe(true);
+      expect(ok('pickup_cancelled', (d) => { d.receiptId = 'REC-1'; })).toBe(false);
     });
 
     it.each(receipt)('%s: exige RMA y receiptId; el recojo va si está correlacionado', (status) => {

@@ -17,6 +17,7 @@ import { RegisterSupplierPickupDto } from './dto/register-supplier-pickup.dto.js
 import { ArrivedAtWarehouseDto } from './dto/arrived-at-warehouse.dto.js';
 import { ArrivedAtWarehouseResponseDto, SupplierPickupResponseDto } from './dto/supplier-pickup-response.dto.js';
 import { SupplierPickupConflictException, SupplierPickupEvidenceRequiredException, SupplierPickupSignatureRequiredException } from './exceptions/supplier-pickup.exception.js';
+import { assertNoOpenReturnPickupException } from '../return-pickup-exception/open-return-pickup-exception.js';
 
 const DISPATCH_TRANSFER_INCIDENT_REPORTED_TOPIC = 'dispatch.transfer.incident_reported';
 
@@ -222,6 +223,8 @@ export class SupplierPickupService {
         if (dispatch.arrived_at_warehouse_at !== null) {
             throw new SupplierPickupConflictException('WAREHOUSE_ARRIVAL_ALREADY_REGISTERED', 'The arrival at the warehouse was already registered for this dispatch.');
         }
+        // A supplier pickup has no such report, so this only ever stops a customer return pickup.
+        await assertNoOpenReturnPickupException(manager, dispatchId);
 
         const occurredAt = new Date(dto.occurredAt);
         const [updated]: { arrived_at_warehouse_at: Date }[] = await manager.query(

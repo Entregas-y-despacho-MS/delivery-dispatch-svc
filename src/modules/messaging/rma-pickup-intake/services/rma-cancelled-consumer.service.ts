@@ -19,6 +19,8 @@ export const INVENTORY_RETURN_CANCELLED_TOPIC = 'inventory.return.cancelled';
  * the last version of the RMA changes nothing, and a later `requested` never reopens the stop. The stop is cancelled only if
  * it has not left yet; otherwise it is left as it is and the coordinator is alerted. In both cases the case ends `cancelled`
  * and CRM is told, because the RMA is cancelled by Inventory either way.
+ * One that arrives before the approval it cancels, naming its authorization request, closes the case as well: its version is
+ * stored, so the late approval creates no pickup.
  */
 @Injectable()
 export class RmaCancelledConsumer implements OnModuleInit {
@@ -41,12 +43,20 @@ export class RmaCancelledConsumer implements OnModuleInit {
         const data = envelope.data as unknown as RmaPickupCancelledData;
         const { rmaId, recordVersion } = data;
         let outcome: RmaPickupCancelOutcome | undefined;
+        let early = false;
 
         const result = await this.transaction.process(envelope, rmaId, async (options) => {
             const current = await this.syncStates.find(rmaId, options);
             if (recordVersion <= (current?.lastRecordVersion ?? 0)) return;
 
             const complaint = await this.authorizations.correlateCancellation(data, options);
+            // Linked to its case only by the authorization request: the approval has not arrived, so there is no pickup to cancel.
+            if (complaint && complaint.rmaId === null) {
+                await this.authorizations.recordEarlyCancellation(complaint, data, options);
+                await this.syncStates.save({ rmaId, lastRecordVersion: recordVersion }, options);
+                early = true;
+                return;
+            }
             outcome = await this.pickups.cancelFromRma(data, options);
             // Inventory cancelled the RMA, whatever the stop is doing: the case must end `cancelled` and CRM hear it, or the case would
             // stay `approved` / `cancel_pending` for good and the coordinator could not cancel the pickup by hand (the PATCH refuses it
@@ -57,6 +67,10 @@ export class RmaCancelledConsumer implements OnModuleInit {
 
         if (result === 'duplicate') {
             this.logger.debug(`Ignored repeated cancellation of RMA ${rmaId}.`);
+            return result;
+        }
+        if (early) {
+            this.logger.debug(`Cancellation of RMA ${rmaId} v${recordVersion} arrived before its approval: the case ends cancelled.`);
             return result;
         }
         if (!outcome) {
