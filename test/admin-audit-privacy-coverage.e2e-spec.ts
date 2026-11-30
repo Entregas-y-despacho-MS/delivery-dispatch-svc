@@ -41,7 +41,7 @@ const SECRETS = {
     contactPhone: '+591 78888888', address: 'Av. Barrido 742', fullName: 'Persona Barrido',
 };
 const FORGED_IP = '203.0.113.66';
-const PARAM_VALUES: Record<string, string> = { id: '987654321', key: 'e2e_sweep_key', messageId: '019aa5d0-1001-7c10-8a11-4b2c9d3e5f99' };
+const PARAM_VALUES: Record<string, string> = { code: 'e2e_sweep_code', id: '987654321', key: 'e2e_sweep_key', messageId: '019aa5d0-1001-7c10-8a11-4b2c9d3e5f99' };
 const LOOPBACK = ['127.0.0.1', '::1'];
 
 const join = (...parts: unknown[]): string =>
