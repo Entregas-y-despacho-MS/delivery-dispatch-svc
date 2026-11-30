@@ -68,6 +68,7 @@ import { PickupOrdersModule } from './app/pickup-orders/pickup-orders.module.js'
 import { ReturnPickupExceptionModule } from './app/return-pickup-exception/return-pickup-exception.module.js';
 import { SlaReportModule } from './app/sla-report/sla-report.module.js';
 import { DeliveryPromiseModule } from './app/delivery-promise/delivery-promise.module.js';
+import { ExecutionIncidentsModule } from './app/execution-incidents/execution-incidents.module.js';
 import { QualityKpisModule } from './app/quality-kpis/quality-kpis.module.js';
 import { SupplierPickupComplianceModule } from './app/supplier-pickup-compliance/supplier-pickup-compliance.module.js';
 import { PlanningPipelineModule } from './app/planning-pipeline/planning-pipeline.module.js';
@@ -108,6 +109,7 @@ import { FleetReportsModule } from './app/fleet-reports/fleet-reports.module.js'
     SlaReportModule,
     DeliveryPromiseModule,
     QualityKpisModule,
+    ExecutionIncidentsModule,
     SupplierPickupComplianceModule,
     PlanningPipelineModule,
     PlanningSnapshotsModule,
