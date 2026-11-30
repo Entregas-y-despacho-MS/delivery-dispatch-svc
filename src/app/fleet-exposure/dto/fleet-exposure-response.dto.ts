@@ -115,6 +115,9 @@ export class FleetVehicleDto {
 
     @ApiProperty({ type: 'number', format: 'double', nullable: true, description: "Per 100 vehicle-days of this vehicle" })
     value!: number | null;
+
+    @ApiProperty({ type: () => KpiEvaluationDto, description: "Status given by the KPI rule to this plate, with its vehicle-days as the sample; under the minimum sample it is not judged" })
+    evaluation!: KpiEvaluationDto;
 }
 
 export class FleetVehiclesDto extends PaginationResponseDto<FleetVehicleDto> {

@@ -3,10 +3,11 @@ import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { todayInOperatingTimeZone } from '../../../modules/dispatch/dispatches/utils/operating-date.util.js';
 import { VehicleFailureAlreadyVoidedException, VehicleFailureNotFoundException } from '../../../modules/fleet/vehicle-exposure/exceptions/index.js';
+import type { KpiEvaluationDto } from '../../kpi-rules/dto/kpi-rules-response.dto.js';
 import { KpiRulesService } from '../../kpi-rules/services/kpi-rules.service.js';
 import { FLEET_RULE_VERSION, ReportGranularity, isValidRange, ratePerHundred } from '../domain/fleet-exposure.js';
 import type { ExposureFiltersParamsDto, ExposurePageParamsDto } from '../dto/fleet-exposure-params.dto.js';
-import type { FleetFailureEventsDto, FleetFailureReportDto, FleetVehiclesDto, VehicleFailureVoidedDto } from '../dto/fleet-exposure-response.dto.js';
+import type { FleetFailureEventsDto, FleetFailureReportDto, FleetVehicleDto, FleetVehiclesDto, VehicleFailureVoidedDto } from '../dto/fleet-exposure-response.dto.js';
 import { InvalidExposureRangeException } from '../exceptions/index.js';
 import { FleetFailuresRepository } from '../repositories/fleet-failures.repository.js';
 
@@ -38,15 +39,7 @@ export class FleetFailuresService {
             this.repository.trend(params, params.granularity ?? ReportGranularity.WEEK),
         ]);
         const value = ratePerHundred(totals.failures, totals.vehicleDays);
-        // The rule of the last day of the period (not after today): a later rule never repaints the past.
-        const today = todayInOperatingTimeZone();
-        const evaluation = await this.rules.evaluate(FLEET_KPI_CODE, {
-            date: params.to < today ? params.to : today,
-            zoneId: params.zoneId,
-            value: value ?? undefined,
-            sample: totals.vehicleDays,
-            unavailableReason: value === null ? NO_EXPOSURE : undefined,
-        });
+        const evaluation = await this.judged(value, totals.vehicleDays, params);
         return {
             ruleVersion: FLEET_RULE_VERSION,
             from: params.from,
@@ -68,10 +61,12 @@ export class FleetFailuresService {
         this.assertRange(params.from, params.to);
         const total = await this.repository.countVehicles(params);
         const rows = await this.repository.vehicles(params, params.limit, (params.page - 1) * params.limit);
-        return {
-            data: rows.map((row) => ({ ...row, value: ratePerHundred(row.failures, row.vehicleDays) })),
-            meta: pageMeta(params.page, params.limit, total),
-        };
+        const data: FleetVehicleDto[] = [];
+        for (const row of rows) {
+            const value = ratePerHundred(row.failures, row.vehicleDays);
+            data.push({ ...row, value, evaluation: await this.judged(value, row.vehicleDays, params) });
+        }
+        return { data, meta: pageMeta(params.page, params.limit, total) };
     }
 
     async events(vehicleId: number, params: ExposurePageParamsDto): Promise<FleetFailureEventsDto> {
@@ -96,6 +91,21 @@ export class FleetFailuresService {
             if (!voided) throw new VehicleFailureAlreadyVoidedException();
         });
         return { id: failureId, voided: true };
+    }
+
+    /**
+     * What the rule of the indicator says about a rate; under its minimum sample it is not judged. The rule is the one of the last
+     * day of the period (not after today): a later rule never repaints the past.
+     */
+    private async judged(value: number | null, vehicleDays: number, params: ExposureFiltersParamsDto): Promise<KpiEvaluationDto> {
+        const today = todayInOperatingTimeZone();
+        return await this.rules.evaluate(FLEET_KPI_CODE, {
+            date: params.to < today ? params.to : today,
+            zoneId: params.zoneId,
+            value: value ?? undefined,
+            sample: vehicleDays,
+            unavailableReason: value === null ? NO_EXPOSURE : undefined,
+        });
     }
 
     private assertRange(from: string, to: string): void {

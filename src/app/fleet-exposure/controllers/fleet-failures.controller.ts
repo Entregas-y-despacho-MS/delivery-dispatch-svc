@@ -44,7 +44,7 @@ export class FleetFailuresController {
     @Roles(RoleEnum.COORDINATOR, RoleEnum.SUPERVISOR)
     @ApiOperation({
         summary: 'Failures and exposure of each plate',
-        description: 'The vehicles that operated in the range, ordered by plate, with their vehicle-days, breakdowns by severity, last breakdown, last maintenance and whether an inspection alert is open.',
+        description: 'The vehicles that operated in the range, ordered by plate, with their vehicle-days, breakdowns by severity, last breakdown, last maintenance and whether an inspection alert is open. Each plate has its own `evaluation`, with its vehicle-days as the sample: under the minimum of the KPI rule it is `no_data` (`sample_below_minimum`) and its `value` must not be compared with others.',
     })
     @ApiBadRequests({ validation: true, errors: [RANGE_ERROR], example: ["The 'page' parameter must be >= 1."] })
     @ApiOkResponse({ type: FleetVehiclesDto, description: 'One page of vehicles and its pagination' })
