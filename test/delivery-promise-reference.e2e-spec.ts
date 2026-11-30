@@ -12,6 +12,7 @@ import { AppModule } from '../src/app.module.js';
 import { AppConfig } from '../src/config/services/app.config.js';
 import { HttpExceptionFilter } from '../src/shared/filters/index.js';
 import { hashPassword } from '../src/shared/utils/crypto.util.js';
+import { insertPromiseHistory, promisedBefore } from './helpers/promise-history.fixtures.js';
 import { withEventPurge } from './helpers/purge-append-only-events.js';
 
 type Zone = 'Z1' | 'Z2';
@@ -53,11 +54,11 @@ const CASES: Case[] = [
     { n: 8, note: 'returned to the warehouse', status: 'returned_to_warehouse', zone: 'Z1', level: 'L1', window: '13', closedAt: `${day('13')}T22:00:00Z`, promise: 'not_on_time', deliveredAt: null, bucket: 'returned' },
     { n: 9, note: 'cancelled before its promise expired', status: 'cancelled', zone: 'Z1', level: 'L1', window: '14', closedAt: `${day('14')}T15:00:00Z`, promise: 'excluded_cancellation', deliveredAt: 'cancellation', bucket: 'cancelled' },
     { n: 10, note: 'cancelled after its promise expired', status: 'cancelled', zone: 'Z2', level: 'L1', window: '14', closedAt: `${day('15')}T15:00:00Z`, promise: 'not_on_time', deliveredAt: 'cancellation', bucket: 'cancelled' },
-    { n: 11, note: 'cancelled with no window to tell', status: 'cancelled', zone: 'Z1', level: 'L1', window: null, closedAt: `${day('16')}T15:00:00Z`, promise: 'unreconstructable', deliveredAt: 'cancellation', bucket: 'cancelled' },
-    { n: 12, note: 'delivered with no window', status: 'delivered', zone: 'Z1', level: 'L1', window: null, closedAt: `${day('17')}T19:00:00Z`, promise: 'invalid_window', deliveredAt: 'invalid_window', bucket: 'delivered' },
+    { n: 11, note: 'cancelled with no window: no promise in the history, so it is not measured', status: 'cancelled', zone: 'Z1', level: 'L1', window: null, closedAt: `${day('16')}T15:00:00Z`, promise: null, deliveredAt: 'cancellation', bucket: 'cancelled' },
+    { n: 12, note: 'delivered with no window: no promise in the history; only the punctuality by closing shows it apart', status: 'delivered', zone: 'Z1', level: 'L1', window: null, closedAt: `${day('17')}T19:00:00Z`, promise: null, deliveredAt: 'invalid_window', bucket: 'delivered' },
     { n: 13, note: 'rescheduled, its new promise already expired', status: 'rescheduled', zone: 'Z2', level: 'L2', window: '18', rescheduledFrom: '08', promise: 'not_on_time', deliveredAt: null, bucket: 'rescheduled' },
     { n: 14, note: 'rescheduled and delivered inside the new window', status: 'delivered', zone: 'Z1', level: 'L1', window: '19', closedAt: `${day('19')}T19:00:00Z`, rescheduledFrom: '05', promise: 'on_time', deliveredAt: 'on_time', bucket: 'delivered' },
-    { n: 15, note: 'assigned, window ends before it starts (invalid promise)', status: 'assigned', zone: 'Z1', level: 'L1', window: 'bad', promise: 'invalid_window', deliveredAt: null, bucket: 'pending' },
+    { n: 15, note: 'assigned, window ends before it starts (not a promise: no history)', status: 'assigned', zone: 'Z1', level: 'L1', window: 'bad', promise: null, deliveredAt: null, bucket: 'pending' },
     { n: 16, note: 'not planned yet: no promise, placed by its creation (today), outside July', status: 'scheduled', zone: 'Z2', level: 'L1', window: null, promise: null, deliveredAt: null, bucket: null },
 ];
 
@@ -66,7 +67,8 @@ function expectedOtd(cases: Case[], basis: 'promise' | 'deliveredAt') {
     const of = (cls: OtdClass) => cases.filter((c) => c[basis] === cls).length;
     const numerator = of('on_time');
     const denominator = numerator + of('not_on_time');
-    const rescheduled = cases.filter((c) => c.rescheduledFrom && (c[basis] === 'on_time' || c[basis] === 'not_on_time')).length;
+    // By promise, a change counts only if it came after the promise expired (none does here). By closing, any changed window.
+    const rescheduled = basis === 'promise' ? 0 : cases.filter((c) => c.rescheduledFrom && (c[basis] === 'on_time' || c[basis] === 'not_on_time')).length;
     return {
         numerator,
         denominator,
@@ -160,6 +162,14 @@ describe('Dashboard 1 against the reference table (e2e, ST-301.4)', () => {
                 [c.status, ids.zone[c.zone], ids.level[c.level], c.inOpenBatch ? ids.openBatch : null, `${prefix}-${c.n}`, c.closedAt ?? null, window[0], window[1]],
             );
             ids.dispatch[c.n] = dispatch_id;
+            if (c.window !== null && c.window !== 'bad') {
+                // The history of ST-383.1: the original promise, then the new one if the delivery was rescheduled (the change comes before the first one expires).
+                const current = { window: [window[0], window[1]] as [string, string], at: promisedBefore(window[0] as string) };
+                const promises = c.rescheduledFrom
+                    ? [{ window: [`${day(c.rescheduledFrom)}T18:00:00Z`, `${day(c.rescheduledFrom)}T20:00:00Z`] as [string, string], at: `${day('01')}T12:00:00Z` }, { ...current, at: `${day('02')}T12:00:00Z` }]
+                    : [current];
+                await insertPromiseHistory(db, dispatch_id, promises, c.status === 'cancelled' && c.closedAt ? { at: c.closedAt } : undefined);
+            }
             if (c.rescheduledFrom) {
                 await db.query(
                     `INSERT INTO dispatch_reschedules (dispatch_id, reschedule_reason_id, rescheduled_by_type, previous_window_start, previous_window_end,
@@ -188,8 +198,8 @@ describe('Dashboard 1 against the reference table (e2e, ST-301.4)', () => {
     it('the reference table is consistent: every case has one bucket or none, and the hand totals are the documented ones', () => {
         // Hand totals of the whole table, written down so a change to the table is a visible change.
         expect(expectedOtd(CASES, 'promise')).toEqual({
-            numerator: 2, denominator: 11, n: 11, percentage: 18.2, notOnTimeCount: 9, invalidWindowCount: 2,
-            excludedCancellations: 1, unreconstructableCancellationCount: 1, rescheduledPromiseCount: 2,
+            numerator: 2, denominator: 11, n: 11, percentage: 18.2, notOnTimeCount: 9, invalidWindowCount: 0,
+            excludedCancellations: 1, unreconstructableCancellationCount: 0, rescheduledPromiseCount: 0,
         });
         expect(expectedOtd(CASES, 'deliveredAt')).toEqual({
             numerator: 2, denominator: 4, n: 4, percentage: 50, notOnTimeCount: 2, invalidWindowCount: 1,

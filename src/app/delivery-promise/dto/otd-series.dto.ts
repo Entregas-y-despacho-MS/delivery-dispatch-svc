@@ -1,8 +1,9 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiExtraModels, ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { OtdDimension, OtdGranularity } from '../domain/otd-series.js';
 import { AppliedFiltersDto, OtdNdDto } from './otd-report.dto.js';
 
 /** The counts and the rate of one group of the cohort: a period of the trend or a row of the breakdown. */
+@ApiExtraModels(OtdNdDto)
 export class OtdGroupRateDto {
     @ApiProperty({ type: 'integer', minimum: 0, example: 35, description: 'Delivered inside the promised window. The numerator of the group' })
     onTime!: number;
@@ -25,7 +26,7 @@ export class OtdGroupRateDto {
     @ApiProperty({ type: 'number', format: 'double', nullable: true, minimum: 0, maximum: 100, example: 83.3, description: 'onTime / denominator as a percentage with one decimal; 100 only when none is out of the window. null (N/D, see `nd`) when the group has nothing to measure or the range has deliveries with no promise history; never 0' })
     percentage!: number | null;
 
-    @ApiProperty({ type: OtdNdDto, nullable: true, description: 'Why `percentage` is N/D; null when it can be shown' })
+    @ApiProperty({ nullable: true, allOf: [{ $ref: getSchemaPath(OtdNdDto) }], description: 'Why `percentage` is N/D; null when it can be shown' })
     nd!: OtdNdDto | null;
 }
 
@@ -34,6 +35,7 @@ export class OtdTrendPointDto extends OtdGroupRateDto {
     period!: string;
 }
 
+@ApiExtraModels(OtdNdDto)
 export class OtdTrendDto {
     @ApiProperty({ type: String, format: 'date', example: '2026-11-01', description: 'First Bolivia day of the range, inclusive' })
     from!: string;
@@ -62,7 +64,7 @@ export class OtdTrendDto {
     @ApiProperty({ type: 'integer', minimum: 0, example: 0, description: 'Notified deliveries of the range with no promise history. Above 0 every point is N/D (`history_coverage_incomplete`)' })
     unmeasurableCount!: number;
 
-    @ApiProperty({ type: OtdNdDto, nullable: true, description: 'Why the rate of the whole range is N/D; null when it can be shown' })
+    @ApiProperty({ nullable: true, allOf: [{ $ref: getSchemaPath(OtdNdDto) }], description: 'Why the rate of the whole range is N/D; null when it can be shown' })
     nd!: OtdNdDto | null;
 
     @ApiProperty({ type: OtdGroupRateDto, description: 'The whole range as one group: the same figures as `GET /reports/otd`' })
@@ -83,6 +85,7 @@ export class OtdBreakdownRowDto extends OtdGroupRateDto {
     label!: string | null;
 }
 
+@ApiExtraModels(OtdNdDto)
 export class OtdBreakdownReportDto {
     @ApiProperty({ type: String, format: 'date', example: '2026-11-01', description: 'First Bolivia day of the range, inclusive' })
     from!: string;
@@ -111,7 +114,7 @@ export class OtdBreakdownReportDto {
     @ApiProperty({ type: 'integer', minimum: 0, example: 0, description: 'Notified deliveries of the range with no promise history. Above 0 every row is N/D (`history_coverage_incomplete`)' })
     unmeasurableCount!: number;
 
-    @ApiProperty({ type: OtdNdDto, nullable: true, description: 'Why the rate of the whole range is N/D; null when it can be shown' })
+    @ApiProperty({ nullable: true, allOf: [{ $ref: getSchemaPath(OtdNdDto) }], description: 'Why the rate of the whole range is N/D; null when it can be shown' })
     nd!: OtdNdDto | null;
 
     @ApiProperty({ type: OtdGroupRateDto, description: 'The whole range as one group: the same figures as `GET /reports/otd`. The rows add up to it' })

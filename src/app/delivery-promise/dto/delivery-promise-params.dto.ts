@@ -90,7 +90,7 @@ export class OtdCasesParamsDto extends DeliveryPromiseFiltersDto {
     @IsIn(Object.values(OtdCaseOutcome), { message: `The 'outcome' parameter must be one of: ${Object.values(OtdCaseOutcome).join(', ')}.` })
     outcome?: OtdCaseOutcome;
 
-    @ApiPropertyOptional({ type: 'integer', description: `Page number (starts at 1, up to ${CASES_MAX_PAGE}). Default: 1.`, default: 1, minimum: 1, maximum: CASES_MAX_PAGE })
+    @ApiPropertyOptional({ type: 'integer', description: `Page number (starts at 1, up to ${CASES_MAX_PAGE}). Default: 1.`, example: 1, default: 1, minimum: 1, maximum: CASES_MAX_PAGE })
     @IsOptional()
     @Type(() => Number)
     @IsInt({ message: "The 'page' parameter must be an integer." })
@@ -98,11 +98,11 @@ export class OtdCasesParamsDto extends DeliveryPromiseFiltersDto {
     @Max(CASES_MAX_PAGE, { message: `The 'page' parameter must be <= ${CASES_MAX_PAGE}.` })
     page: number = 1;
 
-    @ApiPropertyOptional({ type: 'integer', description: `Cases per page. Default: 20, maximum: ${CASES_MAX_LIMIT}.`, default: 20, minimum: 1, maximum: CASES_MAX_LIMIT })
+    @ApiPropertyOptional({ type: 'integer', description: `Cases per page. Default: 10, maximum: ${CASES_MAX_LIMIT}.`, example: 10, default: 10, minimum: 1, maximum: CASES_MAX_LIMIT })
     @IsOptional()
     @Type(() => Number)
     @IsInt({ message: "The 'limit' parameter must be an integer." })
     @Min(1, { message: "The 'limit' parameter must be >= 1." })
     @Max(CASES_MAX_LIMIT, { message: `The 'limit' parameter must be <= ${CASES_MAX_LIMIT}.` })
-    limit: number = 20;
+    limit: number = 10;
 }

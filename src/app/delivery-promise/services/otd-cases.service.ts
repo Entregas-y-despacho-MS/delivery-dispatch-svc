@@ -10,7 +10,7 @@ import type { OtdCaseDto, OtdCasesDto } from '../dto/otd-cases.dto.js';
 import type { DeliveryPromiseFilters } from '../repositories/delivery-promise.sql.js';
 import { OtdCasesRepository, type OtdCaseRow } from '../repositories/otd-cases.repository.js';
 
-const DEFAULT_LIMIT = 20;
+const DEFAULT_LIMIT = 10;
 
 function toCase(row: OtdCaseRow): OtdCaseDto {
     return {

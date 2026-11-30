@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiExtraModels, ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { OtdCaseOutcome } from '../domain/otd-series.js';
 import { AppliedFiltersDto } from './otd-report.dto.js';
 
@@ -36,11 +36,12 @@ export class OtdCaseCancellationDto {
     requestedBy!: string | null;
 }
 
+@ApiExtraModels(OtdCaseCancellationDto)
 export class OtdCaseDto {
     @ApiProperty({ type: 'integer', minimum: 1, example: 1024, description: 'Dispatch ID. `GET /dispatches/{dispatchId}/detail` opens its 360° view for the same roles (coordinator and supervisor), so every case of this list can be linked' })
     dispatchId!: number;
 
-    @ApiProperty({ type: String, nullable: true, example: 'DSP-2026-00042', description: 'Transfer code of the dispatch; null if it has none yet' })
+    @ApiProperty({ type: String, nullable: true, example: 'DSP-2026-00042', description: 'Tracking code of the dispatch; null if it has none yet' })
     trackingCode!: string | null;
 
     @ApiProperty({ enum: OtdCaseOutcome, description: 'What became of the promise. `excluded_by_cancellation` only when it was asked for: those are out of the rate' })
@@ -58,7 +59,7 @@ export class OtdCaseDto {
     @ApiProperty({ type: String, format: 'date-time', nullable: true, description: 'Closing time of the dispatch (the moment it was delivered, failed, returned or cancelled); null while it is open' })
     closedAt!: string | null;
 
-    @ApiProperty({ type: 'integer', nullable: true, minimum: 1, example: 95, description: 'Minutes past the end of the promise: until now for an open overdue case, until the delivery for a late one. null for the others' })
+    @ApiProperty({ type: 'integer', nullable: true, minimum: 0, example: 95, description: 'Whole minutes past the end of the promise: until now for an open overdue case, until the delivery for a late one. null for the others, and for a late one with no closing time or closed before its window ended (delivered before it opened)' })
     minutesOverdue!: number | null;
 
     @ApiProperty({ type: 'integer', nullable: true, example: 3, description: 'Delivery zone ID; null if it has none' })
@@ -73,7 +74,7 @@ export class OtdCaseDto {
     @ApiProperty({ type: String, nullable: true, example: 'express', description: 'Service level name; null if it has none' })
     serviceLevelName!: string | null;
 
-    @ApiProperty({ type: OtdCaseCancellationDto, nullable: true, description: 'The cancellation of the delivery, when there is one: when, by which operation and who asked. Only the deliveries cancelled before the end of their promise are out of the rate; a later cancellation stays in the cohort as `closed_undelivered`' })
+    @ApiProperty({ nullable: true, allOf: [{ $ref: getSchemaPath(OtdCaseCancellationDto) }], description: 'The cancellation of the delivery, when there is one: when, by which operation and who asked. Only the deliveries cancelled before the end of their promise are out of the rate; a later cancellation stays in the cohort as `closed_undelivered`' })
     cancellation!: OtdCaseCancellationDto | null;
 }
 
@@ -81,7 +82,7 @@ export class OtdCasesMetaDto {
     @ApiProperty({ type: 'integer', example: 1, description: 'Current page number' })
     page!: number;
 
-    @ApiProperty({ type: 'integer', example: 20, description: 'Cases per page' })
+    @ApiProperty({ type: 'integer', example: 10, description: 'Cases per page' })
     limit!: number;
 
     @ApiProperty({ type: 'integer', example: 3, description: 'Total number of pages (0 when there are no cases)' })
