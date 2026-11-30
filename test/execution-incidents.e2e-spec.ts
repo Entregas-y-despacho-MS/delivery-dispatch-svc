@@ -394,6 +394,37 @@ describe('GET /reports/execution-incidents (e2e, ST-385.2)', () => {
         });
     });
 
+    // Review of ST-385.2: a period that has not ended was judged with the rule of its (future) last day, so a rule scheduled for tomorrow decided the
+    // status of a month still running. The day is now capped at today in Bolivia. The rules are zone exceptions of the suite's own zone.
+    describe('a period that has not ended is judged with the rule in force today', () => {
+        const todayInBolivia = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'America/La_Paz', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+        const shift = (day: string, days: number) => new Date(Date.parse(`${day}T00:00:00Z`) + days * 86_400_000).toISOString().slice(0, 10);
+        const publish = (body: Record<string, unknown>) =>
+            http().post(api('/kpi-rules/execution_incident_rate/versions')).set('Authorization', `Bearer ${tokens.admin}`)
+                .send({ evaluationWindowDays: 30, changeReason: 'E2E ST-385.2', deliveryZoneId: zone.MAIN, exceptionJustification: 'E2E zone', ...body });
+
+        it('a future end date uses the rule of today (target 5), never the one that starts tomorrow (target 80); a past one keeps the rule of its last day', async () => {
+            const today = todayInBolivia();
+            const tomorrow = shift(today, 1);
+            const current = await publish({ targetValue: 5, criticalValue: 10, minSample: 1, validFrom: today });
+            expect(current.status, JSON.stringify(current.body)).toBe(201);
+            const scheduled = await publish({ targetValue: 80, criticalValue: 90, minSample: 1, validFrom: tomorrow });
+            expect(scheduled.status, JSON.stringify(scheduled.body)).toBe(201);
+            expect(scheduled.body.ruleVersionId).not.toBe(current.body.ruleVersionId);
+
+            const running = await get({ from: shift(today, -3), to: shift(today, 30) });
+            expect(running.status).toBe(200);
+            expect(running.body.evaluation).toMatchObject({ day: today, ruleVersionId: current.body.ruleVersionId, rule: { targetValue: 5, criticalValue: 10 } });
+
+            const endsToday = await get({ from: shift(today, -3), to: today });
+            expect(endsToday.body.evaluation).toMatchObject({ day: today, ruleVersionId: current.body.ruleVersionId });
+
+            // Yesterday no rule was in force (the first one starts today): the past is not repainted by it.
+            const past = await get({ from: shift(today, -5), to: shift(today, -1) });
+            expect(past.body.evaluation).toMatchObject({ day: shift(today, -1), status: 'informative', reason: 'no_rule', ruleVersionId: null });
+        });
+    });
+
     describe('contract', () => {
         it('has the documented fields, carries no personal data, no evidence and no URL', async () => {
             const res = await get({ limit: 2 });

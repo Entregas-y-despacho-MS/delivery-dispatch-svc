@@ -19,6 +19,8 @@ export interface ExecutionIncidentsOptions {
     page?: number;
     limit?: number;
     order?: TableOrder;
+    /** The moment of the query, to tell which Bolivia day is «today» (tests); the real clock when omitted. */
+    now?: Date;
 }
 
 export interface ExecutionIncidentsReport {

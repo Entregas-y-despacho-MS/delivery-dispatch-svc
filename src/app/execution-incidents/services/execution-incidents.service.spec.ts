@@ -34,9 +34,38 @@ describe('ExecutionIncidentsService', () => {
 
     it('judges the rate with the rule of the LAST day of the period, its zone and its sample', async () => {
         const { service, rules } = build({ starts: [1, 2], incidents: [incident(1)] });
-        const report = await service.getReport({ ...range, zoneId: 5 });
+        const report = await service.getReport({ ...range, zoneId: 5 }, { now: new Date('2026-12-15T15:00:00Z') });
         expect(rules.evaluate).toHaveBeenCalledWith('execution_incident_rate', { date: '2026-11-30', zoneId: 5, value: 50, sample: 2, unavailableReason: undefined });
         expect(report.evaluation).toEqual({ status: 'warning', ruleVersionId: 12 });
+    });
+
+    describe('the day whose rule judges the rate is never a day that has not come yet', () => {
+        const NOW = new Date('2026-11-30T15:00:00Z'); // 11:00 on 30 November in Bolivia
+        const dayOf = async (to: string, now: Date = NOW) => {
+            const { service, rules } = build({ starts: [1], incidents: [] });
+            await service.getReport({ from: '2026-11-01', to }, { now });
+            return rules.evaluate.mock.calls[0][1].date;
+        };
+
+        it('a period that has not ended (its end is in the future) is judged with the rule of TODAY, not with one scheduled for later', async () => {
+            expect(await dayOf('2026-12-31')).toBe('2026-11-30');
+            expect(await dayOf('2027-06-30')).toBe('2026-11-30');
+        });
+
+        it('a period that ends today is judged with the rule of today', async () => {
+            expect(await dayOf('2026-11-30')).toBe('2026-11-30');
+        });
+
+        it('a past period keeps the rule of its last day: a later rule does not repaint it', async () => {
+            expect(await dayOf('2026-11-29')).toBe('2026-11-29');
+            expect(await dayOf('2021-06-30')).toBe('2021-06-30');
+        });
+
+        it('today is the Bolivia day, not the UTC one: at 02:00 UTC on 1 December it is still 30 November in La Paz', async () => {
+            const lateNight = new Date('2026-12-01T02:00:00Z');
+            expect(await dayOf('2026-12-31', lateNight)).toBe('2026-11-30');
+            expect(await dayOf('2026-12-01', lateNight)).toBe('2026-11-30');
+        });
     });
 
     it('passes the N/D cause to the evaluation so the status is Sin datos', async () => {
