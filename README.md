@@ -71,6 +71,8 @@ reservado). Debe coincidir con `PORTAL_ROUTES` del portal web (`config/portal-ro
 | Recojos | `POST /pickup-orders`, `PATCH /pickup-orders/:id/cancel` (desde ST-81.2) | **No**, solo Coordinador |
 | Flota | `/vehicles` (CRUD), `GET`, `POST` y `PATCH :id/status` de `/vehicle-maintenances`, `/vehicle-incident-types` (`GET`, `POST`, `PUT`) | Sí |
 | Flota | `GET /fleet/kpis?period=today\|week\|month` (desde ST-61.1) | Sí (también el Coordinador; el Repartidor recibe 403) |
+| Flota | `GET /reports/fleet-failures`, `/vehicles`, `/vehicles/:id/events` y `POST /vehicle-failures/:id/void` (ST-386.2) | Sí (también el Coordinador; el Repartidor recibe 403) |
+| Repartidores | `GET /reports/driver-delays`, `/drivers`, `/cases`, `GET` y `POST /dispatches/:id/delay-causes` (ST-386.2) | Sí (también el Coordinador; el Repartidor recibe 403) |
 | Flota | `GET /fleet/live-positions` (ST-60.1), `PATCH /vehicles/:id/status` (ST-62.1) | Sí (también el Coordinador) |
 | Lotes de ruta | `GET :id/reassignment-targets` y `POST :id/reassign` (ST-63.1) | Sí (también el Coordinador) |
 | Lotes de ruta | `GET /route-batches/cotejo-exclusions` (ST-241.3) | Sí (también el Coordinador) |
