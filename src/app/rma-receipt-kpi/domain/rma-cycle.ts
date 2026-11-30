@@ -39,7 +39,8 @@ export function classifyRmaCycle(facts: RmaCycleFacts): RmaCycleCategory {
         if (facts.approvedAt === null) return RmaCycleCategory.RECEIVED_WITHOUT_APPROVAL;
         return facts.receivedAt.getTime() >= facts.approvedAt.getTime() ? RmaCycleCategory.RECEIVED : RmaCycleCategory.INCONSISTENT_DATES;
     }
-    if (facts.cancelledAt !== null) return RmaCycleCategory.CANCELLED;
+    // A cancelled pickup is cancelled even if no cancellation event carries its moment (its age is then N/D).
+    if (facts.cancelledAt !== null || facts.pickupStatus === 'cancelled') return RmaCycleCategory.CANCELLED;
     if (facts.pickupStatus !== null && FAILED_STATUSES.includes(facts.pickupStatus)) return RmaCycleCategory.FAILED;
     return RmaCycleCategory.OPEN;
 }
@@ -67,7 +68,8 @@ export function median(values: readonly number[]): number | null {
  */
 export function unresolvedAgeDays(facts: Pick<RmaCycleFacts, 'approvedAt' | 'cancelledAt'>, category: RmaCycleCategory, now: Date): number | null {
     if (facts.approvedAt === null) return null;
-    const end = category === RmaCycleCategory.CANCELLED && facts.cancelledAt !== null ? facts.cancelledAt : now;
+    if (category === RmaCycleCategory.CANCELLED && facts.cancelledAt === null) return null;
+    const end = category === RmaCycleCategory.CANCELLED ? (facts.cancelledAt as Date) : now;
     return Math.max(0, daysBetween(facts.approvedAt, end));
 }
 

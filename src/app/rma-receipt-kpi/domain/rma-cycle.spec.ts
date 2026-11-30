@@ -67,6 +67,12 @@ describe('days and ages', () => {
         expect(unresolvedAgeDays(facts({ cancelledAt: days(3) }), C.CANCELLED, NOW)).toBe(3);
     });
 
+    it('a cancelled pickup without a cancellation moment is cancelled with an N/D age', () => {
+        const cancelled = facts({ pickupStatus: 'cancelled' });
+        expect(classifyRmaCycle(cancelled)).toBe(C.CANCELLED);
+        expect(unresolvedAgeDays(cancelled, C.CANCELLED, NOW)).toBeNull();
+    });
+
     it('is N/D without approval and never negative', () => {
         expect(unresolvedAgeDays(facts({ approvedAt: null }), C.OPEN, NOW)).toBeNull();
         expect(unresolvedAgeDays(facts(), C.OPEN, new Date(APPROVED.getTime() - 86_400_000))).toBe(0);
