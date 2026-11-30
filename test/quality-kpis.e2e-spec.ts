@@ -1,6 +1,6 @@
 // ST-300.1 — Real PostgreSQL checks for the quality indicators of ES-300 (Dashboard 4). QualityKpisService has no endpoint yet (the next
-// subtask), so the suite boots the real AppModule and calls the service: the SQL, the attempt rule of ST-301.3 and the formulas run for real.
-// Every expected figure of the reference case is recomputed by hand in the comments.
+// subtask), so the suite boots the real AppModule and calls the service: the SQL and the formulas run for real. Since ST-385.2 the incident rate is the one of
+// the deliveries that started their execution (views of ST-385.1), not attempts. Every expected figure of the reference case is recomputed by hand in the comments.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { Test, TestingModule } from '@nestjs/testing';
@@ -16,7 +16,7 @@ import { withEventPurge } from './helpers/purge-append-only-events.js';
 const win = (day: string): [string, string] => [`2020-03-${day}T18:00:00Z`, `2020-03-${day}T20:00:00Z`];
 const at = (day: string, time: string) => `2020-03-${day}T${time}:00Z`;
 const COVERED = { from: '2020-03-05', to: '2020-03-31' };
-const NOT_COVERED = { from: '2020-03-01', to: '2020-03-31' };
+const NOTHING_STARTED = { from: '2020-03-03', to: '2020-03-04' };
 const AUTHORIZED = { ratingsAuthorized: true };
 
 describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
@@ -52,10 +52,17 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         );
     };
 
-    /** An incident as the driver app reports it: the `dispatch_incidents` row and the event share the id. */
+    /**
+     * An incident as the driver app reports it: the `dispatch_incidents` row and the event share the id. The database writes the fact of ST-385.1 only
+     * while the delivery is `in_transit` and after its start event, so the dispatch is put on the road for the insert and gets its status back.
+     */
     const incident = async (n: number, reason: string, createdAt: string): Promise<string> => {
         const id = randomUUID();
-        await dataSource.query(`INSERT INTO dispatch_incidents (dispatch_incident_id, dispatch_id, incident_reason_id) VALUES ($1, $2, $3)`, [id, dispatchOf[n], reasonIds[reason]]);
+        const [{ dispatch_status_id: original, closed_at: closedAt }] = await dataSource.query(`SELECT dispatch_status_id, closed_at FROM dispatches WHERE dispatch_id = $1`, [dispatchOf[n]]);
+        await dataSource.query(`UPDATE dispatches SET dispatch_status_id = $2 WHERE dispatch_id = $1`, [dispatchOf[n], statusIds.in_transit]);
+        await dataSource.query(`INSERT INTO dispatch_incidents (dispatch_incident_id, dispatch_id, incident_reason_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)`, [id, dispatchOf[n], reasonIds[reason], createdAt]);
+        // Leaving and coming back to the status moves the closing time: it is put back as it was.
+        await dataSource.query(`UPDATE dispatches SET dispatch_status_id = $2, closed_at = $3 WHERE dispatch_id = $1`, [dispatchOf[n], original, closedAt]);
         await event(n, 'incident', 'in_transit', createdAt, { clientEventId: id, reason });
         return id;
     };
@@ -109,7 +116,7 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         await event(11, 'in_transit', 'out_for_delivery', at('02', '17:00'));
         await event(11, 'delivered', 'in_transit', at('02', '19:00'));
 
-        // 1: attempt 1 ends in an incident reported TWICE (same attempt), attempt 2 delivered. Window changed twice.
+        // 1: an incident reported TWICE on the road (two events, one delivery), then delivered. Window changed twice.
         await insertDispatch(1, 'delivered', win('10'), { closedAt: at('10', '19:00') });
         await event(1, 'in_transit', 'out_for_delivery', at('10', '17:00'));
         await incident(1, 'INC-CUST-ABSENT', at('10', '17:30'));
@@ -125,7 +132,7 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         await event(2, 'delivered', 'in_transit', at('10', '19:00'));
         await reschedule(2, win('09'), win('10'));
 
-        // 3: a not_delivered and the incident that caused it: ONE attempt, with an incident. Still open.
+        // 3: a not_delivered and the incident that caused it (one valid incident of the delivery). Still open.
         await insertDispatch(3, 'incident', win('11'));
         await event(3, 'in_transit', 'out_for_delivery', at('11', '17:00'));
         await event(3, 'not_delivered', 'in_transit', at('11', '18:00'));
@@ -149,7 +156,7 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         await event(6, 'delivered', 'in_transit', at('13', '19:00'));
         await complaintCase(6, 'case-6', { openedAt: at('14', '10:00') });
 
-        // 7: an incident whose reason does NOT consume an attempt (not an attempt, not in the rate), then delivered. Two rows that moved no window:
+        // 7: an incident whose reason does NOT consume an attempt (a valid incident, but not a failed attempt), then delivered. Two rows that moved no window:
         // a route reassignment (no new window, whatever it kept as previous) and a row that repeated the same window.
         await insertDispatch(7, 'delivered', win('13'), { closedAt: at('13', '19:00') });
         await event(7, 'in_transit', 'out_for_delivery', at('13', '17:00'));
@@ -168,7 +175,7 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         await event(9, 'in_transit', 'out_for_delivery', at('10', '17:00'));
         await event(9, 'delivered', 'in_transit', at('10', '19:00'));
 
-        // 10: delivered with no event at all (history from before the instrumentation): it cannot be rebuilt.
+        // 10: delivered with no event at all (history from before the instrumentation): no start event, it is outside the cohort and counted apart.
         await insertDispatch(10, 'delivered', win('14'), { closedAt: at('14', '19:00') });
     });
 
@@ -191,11 +198,12 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         const report = await service.getQualityKpis(COVERED, AUTHORIZED);
         const { incidentRate, rescheduleRate, complaintRate, investigationTime, ratingAverage, responseRate } = report.kpis;
 
-        // Attempts: d1 2, d2 1, d3 1, d4 1, d5 1, d6 1, d7 1, d9 1 = 9 (d10 cannot be rebuilt). With an incident: d1 attempt 1 (reported twice), d3 = 2. 2/9 = 22.2.
-        expect(report.details.attempts).toEqual({
-            attemptCount: 9, attemptsWithIncidentCount: 2, dispatchesWithIncidentCount: 2, incidentEventCount: 3, incidentsWithoutAttemptCount: 1, notReconstructableCount: 1,
-        });
-        expect(incidentRate).toMatchObject({ numerator: 2, denominator: 9, n: 9, value: 22.2, available: true, reason: null });
+        // Deliveries that started in the period: d1..d7 and d9 = 8 (d11 started on March 2, before it; d10 has no start event: counted apart). With a valid incident:
+        // d1 (reported twice), d3 and d7 (its reason does not consume an attempt, still a valid incident) = 3 deliveries, 4 events. 3/8 = 37.5.
+        expect(report.details.executionIncidents).toMatchObject({ startedDispatchCount: 8, affectedDispatchCount: 3, eventCount: 4, withoutStartEventCount: 1 });
+        expect(report.details.executionIncidents.countingAsAttempt).toEqual({ eventCount: 3, dispatchCount: 2 });
+        expect(report.details.executionIncidents.notCountingAsAttempt).toEqual({ eventCount: 1, dispatchCount: 1 });
+        expect(incidentRate).toMatchObject({ numerator: 3, denominator: 8, n: 8, value: 37.5, available: true, reason: null, dateBasis: 'execution_started_at' });
 
         // Eligible (not cancelled): d1..d7, d9, d10 = 9. Window changed: d1 and d2 = 2 → 22.2. Events: 3 (d1 twice, d2 once). d7's two rows moved no window.
         expect(report.details.reschedules).toEqual({ rescheduledDispatchCount: 2, rescheduleEventCount: 3, reassignmentOnlyCount: 2, eligibleDispatchCount: 9 });
@@ -213,7 +221,6 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         // Ratings (5, 3) → 4, n = 2. The response rate cannot be told: nothing records who was invited to answer.
         expect(ratingAverage).toMatchObject({ value: 4, n: 2, available: true });
         expect(responseRate).toMatchObject({ available: false, value: null, reason: KpiUnavailableReason.RESPONSE_OPPORTUNITY_NOT_RECORDED });
-        expect(report.details.attemptCoverage.complete).toBe(true);
     });
 
     it('omits the rating, with no figure, when the caller may not read it', async () => {
@@ -222,18 +229,16 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         expect(report.kpis.complaintRate.value).toBe(37.5);
     });
 
-    it('is N/D with its cause, keeping the counts, when the range starts before the instrumented period', async () => {
-        const report = await service.getQualityKpis(NOT_COVERED, AUTHORIZED);
-        expect(report.details.attemptCoverage.complete).toBe(false);
-        expect(report.kpis.incidentRate).toMatchObject({ available: false, value: null, reason: KpiUnavailableReason.ATTEMPT_COVERAGE_INCOMPLETE });
-        expect(report.kpis.incidentRate.denominator).toBeGreaterThan(0);
+    it('is N/D empty_cohort, not a made-up 0, when no delivery started in the range, and the other indicators keep their own rule', async () => {
+        const report = await service.getQualityKpis(NOTHING_STARTED, AUTHORIZED);
+        expect(report.kpis.incidentRate).toMatchObject({ available: false, value: null, reason: KpiUnavailableReason.EMPTY_COHORT, numerator: 0, denominator: 0 });
         expect(report.kpis.rescheduleRate.available).toBe(true);
     });
 
-    it('zone filter changes every indicator: the other zone has 1 attempt, no incident (a real 0), no reschedule, 1 delivery and no case', async () => {
+    it('zone filter changes every indicator: the other zone has 1 delivery started, no incident (a real 0), no reschedule, 1 delivery and no case', async () => {
         const main = await service.getQualityKpis({ ...COVERED, zoneId: zone.MAIN }, AUTHORIZED);
-        // 8 attempts, 2 with incident → 25. Delivered: 7, cases 3 → 42.9.
-        expect(main.kpis.incidentRate).toMatchObject({ numerator: 2, denominator: 8, value: 25 });
+        // 7 started (d1..d7), 3 with incident → 42.9. Delivered: 7, cases 3 → 42.9.
+        expect(main.kpis.incidentRate).toMatchObject({ numerator: 3, denominator: 7, value: 42.9 });
         expect(main.kpis.complaintRate).toMatchObject({ numerator: 3, denominator: 7, value: 42.9 });
 
         const other = await service.getQualityKpis({ ...COVERED, zoneId: zone.OTHER }, AUTHORIZED);
@@ -243,29 +248,30 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         expect(other.kpis.ratingAverage).toMatchObject({ value: null, n: 0, available: true });
     });
 
-    it('a zone with nothing in it is Sin datos everywhere, never a 0', async () => {
+    it('a zone with nothing in it is Sin datos everywhere (N/D for the incident rate, as the story asks), never a 0', async () => {
         const report = await service.getQualityKpis({ ...COVERED, zoneId: zone.EMPTY }, AUTHORIZED);
-        for (const kpi of [report.kpis.incidentRate, report.kpis.rescheduleRate, report.kpis.complaintRate, report.kpis.investigationTime, report.kpis.ratingAverage]) {
+        expect(report.kpis.incidentRate).toMatchObject({ available: false, value: null, reason: KpiUnavailableReason.EMPTY_COHORT });
+        for (const kpi of [report.kpis.rescheduleRate, report.kpis.complaintRate, report.kpis.investigationTime, report.kpis.ratingAverage]) {
             expect(kpi).toMatchObject({ available: true, value: null });
         }
         expect(report.details.complaints.open).toEqual({ count: 0, oldestAgeMinutes: null });
     });
 
-    it('«motivo» filter narrows the numerator and leaves the denominator: 9 attempts', async () => {
+    it('«motivo» filter narrows the numerator and leaves the denominator: the 8 deliveries that started', async () => {
         const absent = await service.getQualityKpis({ ...COVERED, incidentReasonId: reasonIds['INC-CUST-ABSENT'] }, AUTHORIZED);
-        expect(absent.kpis.incidentRate).toMatchObject({ numerator: 2, denominator: 9, value: 22.2 });
-        expect(absent.details.attempts.incidentsWithoutAttemptCount).toBe(0);
+        expect(absent.kpis.incidentRate).toMatchObject({ numerator: 2, denominator: 8, value: 25 });
+        expect(absent.details.executionIncidents).toMatchObject({ affectedDispatchCount: 2, eventCount: 3 });
 
-        // The damaged-product incident of d7 does not consume an attempt: no attempt carries it, the rate is a real 0 and it is counted apart.
+        // The damaged-product incident of d7 does not consume an attempt, but it is a valid incident of a delivery on the road: it counts.
         const damaged = await service.getQualityKpis({ ...COVERED, incidentReasonId: reasonIds['INC-PROD-DAMAGED'] }, AUTHORIZED);
-        expect(damaged.kpis.incidentRate).toMatchObject({ numerator: 0, denominator: 9, value: 0 });
-        expect(damaged.details.attempts.incidentsWithoutAttemptCount).toBe(1);
+        expect(damaged.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 8, value: 12.5 });
+        expect(damaged.details.executionIncidents.notCountingAsAttempt).toEqual({ eventCount: 1, dispatchCount: 1 });
     });
 
     it('«reprogramación» filter applies to every indicator', async () => {
-        // d1 (2 attempts, 1 with incident) and d2 (1 attempt): 3 attempts, 1 with incident → 33.3. Both rescheduled → 100. Delivered: d1, d2, no case.
+        // d1 and d2 started and were rescheduled: 2 deliveries, 1 with incident (d1) → 50. Both rescheduled → 100. Delivered: d1, d2, no case.
         const yes = await service.getQualityKpis({ ...COVERED, rescheduled: true }, AUTHORIZED);
-        expect(yes.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 3, value: 33.3 });
+        expect(yes.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 2, value: 50 });
         expect(yes.kpis.rescheduleRate).toMatchObject({ numerator: 2, denominator: 2, value: 100 });
         expect(yes.kpis.complaintRate).toMatchObject({ numerator: 0, denominator: 2, value: 0 });
 
@@ -273,11 +279,13 @@ describe('quality indicators of Dashboard 4 (e2e, ST-300.1)', () => {
         const no = await service.getQualityKpis({ ...COVERED, rescheduled: false }, AUTHORIZED);
         expect(no.kpis.rescheduleRate).toMatchObject({ numerator: 0, denominator: 7, value: 0 });
         expect(no.kpis.complaintRate).toMatchObject({ numerator: 3, denominator: 6 });
+        // Started and never rescheduled: d3..d7 and d9 = 6, with incident d3 and d7 → 33.3.
+        expect(no.kpis.incidentRate).toMatchObject({ numerator: 2, denominator: 6, value: 33.3 });
     });
 
     it('status filter works on the current status: delivered leaves out the open incident of d3', async () => {
         const report = await service.getQualityKpis({ ...COVERED, status: 'delivered' }, AUTHORIZED);
-        // d1 2, d2 1, d4 1, d5 1, d6 1, d7 1, d9 1 = 8 attempts; d1's attempt 1 has the incident → 1/8 = 12.5.
-        expect(report.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 8, value: 12.5 });
+        // Started and delivered now: d1, d2, d4, d5, d6, d7, d9 = 7; with incident d1 and d7 → 2/7 = 28.6.
+        expect(report.kpis.incidentRate).toMatchObject({ numerator: 2, denominator: 7, value: 28.6 });
     });
 });

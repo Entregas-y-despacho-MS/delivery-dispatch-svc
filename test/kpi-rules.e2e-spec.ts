@@ -488,6 +488,16 @@ describe('KPI rules (ST-388.2)', () => {
         const alerts = async (zoneId: number) => await h.db.query(`SELECT * FROM operational_alerts WHERE kind = 'kpi_event_count' AND zone_id = $1 ORDER BY operational_alert_id`, [zoneId]);
         const incident = async (dispatchId: number) => await h.db.query(
             `INSERT INTO dispatch_incidents (dispatch_incident_id, dispatch_id, incident_reason_id, description) VALUES ($1, $2, $3, 'e2e')`, [randomUUID(), dispatchId, incidentReasonId]);
+        // ST-385.2: the events this alert counts are the valid incidents of a delivery in execution (a fact of ST-385.1: the delivery is `in_transit` and has its
+        // start event when the incident is written). A delivery in any other status keeps its incident but adds no event.
+        const onTheRoad = async (zoneId: number) => {
+            const dispatch = await fixtures.create({ zoneId, status: 'in_transit' });
+            await h.db.query(
+                `INSERT INTO dispatch_events (dispatch_id, event_type, actor_type, metadata, created_at) VALUES ($1, 'status_changed', 'user', $2::jsonb, NOW() - INTERVAL '1 hour')`,
+                [dispatch.dispatchId, JSON.stringify({ previousStatus: 'out_for_delivery', status: 'in_transit' })],
+            );
+            return dispatch;
+        };
 
         beforeAll(async () => {
             [{ incident_reason_id: incidentReasonId }] = await h.db.query('SELECT incident_reason_id FROM incident_reasons ORDER BY incident_reason_id LIMIT 1');
@@ -506,8 +516,10 @@ describe('KPI rules (ST-388.2)', () => {
         });
 
         it('raises one alert when the zone reaches the threshold and none below it', async () => {
-            const enough = [await fixtures.create({ zoneId: zone }), await fixtures.create({ zoneId: zone })];
+            const enough = [await onTheRoad(zone), await onTheRoad(zone)];
             for (const dispatch of enough) await incident(dispatch.dispatchId);
+            await incident((await onTheRoad(otherZone)).dispatchId);
+            // An incident of a delivery that is not on the road (here `scheduled`) is not an event of the indicator: the other zone stays at 1, below its threshold of 2.
             await incident((await fixtures.create({ zoneId: otherZone })).dispatchId);
 
             const run = await h.app.get(KpiEventAlertsService).evaluate();
