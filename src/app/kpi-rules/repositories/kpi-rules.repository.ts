@@ -52,6 +52,19 @@ export class KpiRulesRepository {
         return rows.map((row) => ({ kpi: toKpi(row), rule: mapRule(row) }));
     }
 
+    /** Every rule in force on `day`, global or zone exception, that has an extra alert set. Used by the evaluator of the alerts. */
+    async findAlertRulesInForce(day: string): Promise<{ kpiId: number; code: string; rule: KpiRule }[]> {
+        const rows: KpiRuleRow[] = await this.dataSource.query(
+            `SELECT k.kpi_id, k.code, ${ruleColumns('v', '')}
+               FROM kpi_rule_versions v
+               JOIN kpis k ON k.kpi_id = v.kpi_id
+              WHERE v.alert_count_threshold IS NOT NULL AND v.valid_from <= $1::date AND (v.valid_to IS NULL OR $1::date < v.valid_to)
+              ORDER BY k.kpi_id, v.delivery_zone_id NULLS FIRST`,
+            [day],
+        );
+        return rows.map((row) => ({ kpiId: Number(row.kpi_id), code: String(row.code), rule: mapRule(row)! }));
+    }
+
     async findRuleInForce(code: string, day: string, zoneId: number | null): Promise<KpiRule | null> {
         const rows: KpiRuleRow[] = await this.dataSource.query(`SELECT ${ruleColumns('r', '')} FROM kpi_rule_in_force($1, $2::int, $3::date) r`, [code, zoneId, day]);
         return rows.length === 0 ? null : mapRule(rows[0]!);
