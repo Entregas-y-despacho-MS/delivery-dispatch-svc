@@ -187,7 +187,32 @@ export class RmaAuthorizationService {
         if (!named) {
             throw reject('unknown_authorization', '/data/authorizationRequestId', 'unknownAuthorization', `Unknown authorization request ${data.authorizationRequestId}.`);
         }
+        // The cancellation got ahead of its approval: the request is still unanswered and nothing else holds the RMA.
+        if (!linked && named.rmaId === null && named.authorizationStatus === null && !(await this.pickupExists(data.rmaId, options))) return named;
         throw reject('ambiguous_correlation', '/data/authorizationRequestId', 'ambiguousCorrelation', 'The authorization request does not belong to this RMA.');
+    }
+
+    /**
+     * Records a cancellation that arrived before the approval of its RMA: the case ends `cancelled`, linked to the RMA, and CRM is
+     * told, in the same transaction. There is no pickup, so the update carries no `pickupDispatchId`. The approval that arrives
+     * later creates no pickup.
+     */
+    async recordEarlyCancellation(complaint: AuthorizationCase, data: RmaPickupCancelledData, options: TransactionOptions): Promise<void> {
+        const manager = this.manager(options);
+        await manager.query(
+            `UPDATE delivery_complaint_cases
+                SET rma_id = $2, authorization_status = 'cancelled', authorization_reason_code = $3, authorization_decided_at = $4,
+                    authorization_record_version = NULL
+              WHERE delivery_complaint_case_id = $1`,
+            [complaint.complaintId, data.rmaId, data.reasonCode, data.cancelledAt],
+        );
+        await this.updates.record(
+            manager,
+            { complaintId: complaint.complaintId, crmCaseId: complaint.crmCaseId, caseVersion: complaint.caseVersion, dispatchId: complaint.dispatchId },
+            'pickup_cancelled',
+            new Date(data.cancelledAt),
+            { rmaId: data.rmaId, reasonCode: data.reasonCode },
+        );
     }
 
     /**
@@ -240,7 +265,7 @@ export class RmaAuthorizationService {
         return row ? toCase(row) : null;
     }
 
-    private async pickupExists(rmaId: string, options: TransactionOptions): Promise<boolean> {
+    async pickupExists(rmaId: string, options: TransactionOptions): Promise<boolean> {
         const rows = (await this.manager(options).query(
             `SELECT 1 FROM dispatches d
                JOIN dispatch_types t ON t.dispatch_type_id = d.dispatch_type_id

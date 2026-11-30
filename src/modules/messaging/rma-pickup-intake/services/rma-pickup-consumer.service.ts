@@ -39,12 +39,19 @@ export class RmaPickupConsumer implements OnModuleInit {
         const data = envelope.data as unknown as RmaPickupRequestedData;
         const { rmaId, recordVersion } = data;
         let applied: RmaPickupOutcome | undefined;
+        let cancelledBeforePickup = false;
 
         const result = await this.transaction.process(envelope, rmaId, async (options) => {
             const current = await this.syncStates.find(rmaId, options);
             if (recordVersion <= (current?.lastRecordVersion ?? 0)) return;
 
             const complaint = await this.authorizations.correlateApproval(envelope.schemaVersion, data, options);
+            // A case cancelled before it ever had a pickup stays without one, whatever version of the approval arrives later.
+            if (complaint?.authorizationStatus === 'cancelled' && !(await this.authorizations.pickupExists(rmaId, options))) {
+                await this.syncStates.save({ rmaId, lastRecordVersion: recordVersion }, options);
+                cancelledBeforePickup = true;
+                return;
+            }
             applied = await this.pickups.applyFromRma(data, options);
             if (complaint) await this.authorizations.recordApproval(complaint, data, applied.dispatchId, options);
             await this.syncStates.save({ rmaId, lastRecordVersion: recordVersion }, options);
@@ -52,6 +59,10 @@ export class RmaPickupConsumer implements OnModuleInit {
 
         if (result === 'duplicate') {
             this.logger.debug(`Ignored repeated RMA ${rmaId}.`);
+            return result;
+        }
+        if (cancelledBeforePickup) {
+            this.logger.debug(`Ignored RMA ${rmaId} v${recordVersion}: it was cancelled before having a pickup.`);
             return result;
         }
         if (!applied) {
