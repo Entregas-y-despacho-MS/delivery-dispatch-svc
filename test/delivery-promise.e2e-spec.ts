@@ -164,6 +164,7 @@ describe('GET /reports/otd and /reports/otd/backlog (e2e, ST-301.1)', () => {
     afterAll(async () => {
         if (dataSource?.isInitialized) {
             await withEventPurge(dataSource, { dispatchRefs: [`${prefix}%`], routeBatchIds: [ids.batch], userNames: [`e2e_st3011_%_${run}`] }, async (manager) => {
+                await manager.query(`DELETE FROM kpi_rule_versions WHERE created_by IN (SELECT user_id FROM users WHERE username LIKE $1)`, [`e2e_st3011_%_${run}`]);
                 await manager.query(`DELETE FROM dispatches WHERE source_order_ref LIKE $1`, [`${prefix}%`]);
                 await manager.query(`DELETE FROM route_batches WHERE route_batch_id = $1`, [ids.batch]);
                 await manager.query(`DELETE FROM service_levels WHERE name LIKE $1`, [`E2E3011 % ${run}`]);
@@ -254,6 +255,71 @@ describe('GET /reports/otd and /reports/otd/backlog (e2e, ST-301.1)', () => {
 
             expect(inDay.body.metrics.denominator).toBe(1);
             expect(nextDay.body.metrics.denominator).toBe(0);
+        });
+    });
+
+    describe('GET /reports/otd — status against the rule in force (ST-388.2 c)', () => {
+        // An open rule that rules from 2020 on (a version is always created open): target 80 %, critical below 50 %, at least 5 cases. Deleted in afterAll.
+        let ruleVersionId = 0;
+        const KPI = 'delivery_promise_compliance';
+
+        beforeAll(async () => {
+            const [{ user_id: userId }] = await dataSource.query(`SELECT user_id FROM users WHERE username = $1`, [`e2e_st3011_coordinator_${run}`]);
+            // The API and the trigger only let a rule start today or later, and the cohort of this suite is in March 2020, so the
+            // rule is inserted with the "starts in the past" trigger off, inside one transaction (DDL is transactional: it comes back on).
+            ruleVersionId = await dataSource.transaction(async (manager) => {
+                await manager.query('ALTER TABLE kpi_rule_versions DISABLE TRIGGER trg_kpi_rule_versions_before_insert');
+                const [{ id }] = await manager.query(
+                    `INSERT INTO kpi_rule_versions (kpi_id, created_by, target_value, critical_value, min_sample, evaluation_window_days, change_reason, valid_from)
+                     SELECT kpi_id, $1, 80, 50, 5, 30, 'e2e ST-388.2 c', DATE '2020-01-01' FROM kpis WHERE code = $2
+                     RETURNING kpi_rule_version_id AS id`,
+                    [userId, KPI],
+                );
+                await manager.query('ALTER TABLE kpi_rule_versions ENABLE TRIGGER trg_kpi_rule_versions_before_insert');
+                return id as number;
+            });
+        });
+
+        it('judges the OTD by cohort: the figure of the period against the rule of its last day, with the version that decided', async () => {
+            const response = await otd({ ...MARCH, zoneId: ids.zone.MAR });
+
+            expect(response.status).toBe(200);
+            expect(response.body.metrics).toMatchObject({ percentage: 28.6, n: 7 });
+            expect(response.body).toMatchObject({
+                kpiCode: KPI, filtered: false, ruleVersionId,
+                evaluation: { code: KPI, status: 'critical', label: 'Crítico', day: MARCH.to, ruleVersionId },
+            });
+        });
+
+        it('a cut by service level or by status is shown and not judged', async () => {
+            const byLevel = await otd({ ...MARCH, zoneId: ids.zone.MAR, serviceLevelId: ids.level.L1 });
+            const byStatus = await otd({ ...MARCH, zoneId: ids.zone.MAR, status: 'delivered' });
+
+            for (const response of [byLevel, byStatus]) {
+                expect(response.status).toBe(200);
+                expect(response.body).toMatchObject({ kpiCode: KPI, filtered: true, evaluation: null, ruleVersionId: null });
+            }
+        });
+
+        it('a period before the rule began (no rule in force) is «Informativo», never an error, and carries no version', async () => {
+            const response = await otd({ from: '2019-03-01', to: '2019-03-31' });
+
+            expect(response.status).toBe(200);
+            expect(response.body).toMatchObject({ kpiCode: KPI, filtered: false, ruleVersionId: null, evaluation: { status: 'informative', label: 'Informativo', reason: 'no_rule' } });
+        });
+
+        it('the historic punctuality of ES-54 (`basis=deliveredAt`) is another rate and is never judged', async () => {
+            const response = await otd({ ...MARCH, zoneId: ids.zone.MAR, basis: 'deliveredAt' });
+
+            expect(response.status).toBe(200);
+            expect(response.body).toMatchObject({ basis: 'deliveredAt', kpiCode: null, filtered: false, evaluation: null, ruleVersionId: null });
+        });
+
+        it('the trend, the breakdown and the cases do not change: a series has no single status', async () => {
+            const response = await get('coordinator', '/trend', { ...MARCH, zoneId: ids.zone.MAR, granularity: 'week' });
+
+            expect(response.status).toBe(200);
+            expect(response.body).not.toHaveProperty('evaluation');
         });
     });
 

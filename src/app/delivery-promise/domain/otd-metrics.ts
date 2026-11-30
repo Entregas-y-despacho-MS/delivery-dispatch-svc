@@ -5,6 +5,9 @@ import { unavailableFirstAttempt } from './first-attempt.js';
 import { percentage } from './percentage.js';
 import type { AppliedFiltersDto, FirstAttemptDto, OtdMetricsDto, OtdReportDto } from '../dto/otd-report.dto.js';
 
+/** The answer before the service judges it against the rule in force (`kpiCode`, `filtered`, `evaluation`, `ruleVersionId`). */
+export type OtdReportBody = Omit<OtdReportDto, 'kpiCode' | 'filtered' | 'evaluation' | 'ruleVersionId'>;
+
 /** What PostgreSQL returns for one query: only counts, the rate is built here. */
 export interface OtdCounts {
     /** Denominator: the dispatches that make up the universe of the rate. */
@@ -27,7 +30,7 @@ export function appliedFilters(filters: { zoneId?: number; serviceLevelId?: numb
 }
 
 /** The full answer of an OTD query: the rate with the date basis, the time zone and the cut it was measured at. */
-export function buildOtdReport(basis: OtdBasis, query: { from: string; to: string; zoneId?: number; serviceLevelId?: number; status?: string }, counts: OtdCounts, now: Date, firstAttempt: FirstAttemptDto = unavailableFirstAttempt()): OtdReportDto {
+export function buildOtdReport(basis: OtdBasis, query: { from: string; to: string; zoneId?: number; serviceLevelId?: number; status?: string }, counts: OtdCounts, now: Date, firstAttempt: FirstAttemptDto = unavailableFirstAttempt()): OtdReportBody {
     const metrics = buildOtdMetrics(counts, basis);
     return {
         ruleVersion: DELIVERED_AT_RULE_VERSION,
@@ -53,7 +56,7 @@ export const DELIVERED_AT_RULE_VERSION = 'otd-delivered-at-v1';
  * The full answer of the OTD by cohort of measured promise (ST-383.2): same shape as `buildOtdReport`, with the rule
  * version, the classes of the cohort, the promise-history counts and the N/D cause. `percentage` is null whenever the rate is N/D.
  */
-export function buildPromiseOtdReport(query: { from: string; to: string; zoneId?: number; serviceLevelId?: number; status?: string }, counts: PromiseOtdCounts, now: Date, firstAttempt: FirstAttemptDto = unavailableFirstAttempt()): OtdReportDto {
+export function buildPromiseOtdReport(query: { from: string; to: string; zoneId?: number; serviceLevelId?: number; status?: string }, counts: PromiseOtdCounts, now: Date, firstAttempt: FirstAttemptDto = unavailableFirstAttempt()): OtdReportBody {
     const rate = promiseRate(counts);
     return {
         ruleVersion: PROMISE_OTD_RULE_VERSION,
