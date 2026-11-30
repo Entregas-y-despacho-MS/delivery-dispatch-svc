@@ -21,6 +21,7 @@ import {
   DISPATCH_STATUS_CHANGED_EVENT,
   type DispatchStatusChangedEvent,
 } from '../../../../app/dispatch-status/dispatch-status-changed.event.js';
+import { recordOperatingDay } from '../../../fleet/vehicle-exposure/record-operating-day.js';
 
 interface BatchRow {
   id: number;
@@ -348,6 +349,8 @@ export class RouteBatchStartService {
       actorUserId,
       excludedDispatchIds,
     });
+    // ST-386.2: the vehicle operated today.
+    await recordOperatingDay(manager, routeBatchId, startedAt);
 
     const metadata: StartedMetadata = {
       eventId: dto.eventId,

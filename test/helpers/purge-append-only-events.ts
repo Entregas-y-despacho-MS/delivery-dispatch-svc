@@ -56,6 +56,17 @@ export async function withEventPurge(
             );
             await manager.query('ALTER TABLE order_dispatch_events ENABLE TRIGGER trg_order_dispatch_events_prevent_delete');
         }
+        // Fleet exposure and failures (ST-386): RESTRICT foreign keys to routes, manifests, vehicles and users.
+        const [{ exposure }] = await manager.query(`SELECT to_regclass('public.vehicle_operating_days') IS NOT NULL AS exposure`);
+        if (exposure) {
+            const ownBatches =
+                `SELECT route_batch_id FROM route_batches
+                  WHERE route_batch_id = ANY($2::int[])
+                     OR route_batch_id IN (SELECT route_batch_id FROM dispatches WHERE source_order_ref LIKE ANY($1::text[]))
+                     OR driver_id IN (SELECT user_id FROM users WHERE username LIKE ANY($3::text[]))`;
+            await manager.query(`DELETE FROM vehicle_failure_events WHERE route_batch_id IN (${ownBatches})`, params);
+            await manager.query(`DELETE FROM vehicle_operating_days WHERE route_batch_id IN (${ownBatches})`, params);
+        }
         // Planning snapshots and route manifests (ST-302.2): append-only, with RESTRICT foreign keys to dispatches, batches,
         // vehicles and users, so any suite that runs the cutoff, approves or starts a route would fail to delete its rows.
         // The delete trigger lets this transaction through (`app.allow_event_purge`). Checked for first, like the tables above.

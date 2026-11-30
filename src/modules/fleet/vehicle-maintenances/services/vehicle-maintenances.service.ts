@@ -17,6 +17,8 @@ import { DtoRepository } from '../../../../shared/orm/index.js';
 import { PaginationResponseDto } from '../../../../shared/dto/index.js';
 import { MaintenanceStatusEnum, VehicleStatusEnum } from '../../../../shared/enums/index.js';
 import { OPERATING_TIME_ZONE } from '../../../dispatch/dispatches/utils/operating-date.util.js';
+import { VehicleFailureDataException } from '../../vehicle-exposure/exceptions/index.js';
+import { recordVehicleFailure } from '../../vehicle-exposure/record-vehicle-failure.js';
 
 // The only forward moves a maintenance can make (ST-64.1).
 const ALLOWED_TRANSITIONS: Record<string, MaintenanceStatusEnum | undefined> = {
@@ -81,7 +83,15 @@ export class VehicleMaintenancesService {
 
     // ── Mutations ─────────────────────────────────────────────────────────────
 
-    async create(dto: CreateVehicleMaintenanceDto): Promise<VehicleMaintenanceDto> {
+    async create(dto: CreateVehicleMaintenanceDto, actorUserId: number | null = null): Promise<VehicleMaintenanceDto> {
+        // ST-386.2: the real instant and the classification go together; checked before anything is written.
+        const failure = dto.failureOccurredAt !== undefined && dto.failureClassification !== undefined
+            ? { occurredAt: new Date(dto.failureOccurredAt), classification: dto.failureClassification }
+            : null;
+        if (failure === null && (dto.failureOccurredAt !== undefined || dto.failureClassification !== undefined || dto.dispatchIncidentId !== undefined)) {
+            throw new VehicleFailureDataException('VEHICLE_FAILURE_DATA_INCOMPLETE', 'failureOccurredAt and failureClassification must be sent together.');
+        }
+
         const savedId = await this.dataSource.transaction(async (manager) => {
             const options = { manager };
 
@@ -111,6 +121,18 @@ export class VehicleMaintenancesService {
             // RF-A34, Escenario 2 — same transaction as the insert above: either both writes land, or neither does.
             if (disablesVehicle) {
                 await this.vehiclesService.setStatusByName(dto.vehicleId, VehicleStatusEnum.MAINTENANCE, options);
+            }
+
+            if (failure !== null) {
+                await recordVehicleFailure(manager, {
+                    vehicleId: dto.vehicleId,
+                    vehicleMaintenanceId: saved.id,
+                    vehicleIncidentTypeId: dto.vehicleIncidentTypeId,
+                    occurredAt: failure.occurredAt,
+                    classification: failure.classification,
+                    dispatchIncidentId: dto.dispatchIncidentId,
+                    recordedByUserId: actorUserId,
+                });
             }
 
             return saved.id;

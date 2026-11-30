@@ -7,8 +7,9 @@ import { ChangeMaintenanceStatusDto } from '../dto/change-maintenance-status.dto
 import { FindVehicleMaintenancesParamsDto } from '../dto/find-vehicle-maintenances-params.dto.js';
 import { FindVehicleMaintenancesResponseDto } from '../dto/vehicle-maintenance-item.dto.js';
 import { ParseIdPipe } from '../../../../shared/pipes/index.js';
-import { ApiNotFound, ApiUnauthorized, ApiBadRequests, ApiConflict, ApiForbidden, ApiIdParam } from '../../../../shared/utils/swagger/index.js';
+import { ApiNotFound, ApiUnauthorized, ApiBadRequests, ApiConflict, ApiForbidden, ApiIdParam, ApiUnprocessableEntity } from '../../../../shared/utils/swagger/index.js';
 import { Roles } from '../../../../app/auth/decorators/index.js';
+import { CurrentUser } from '../../../../shared/decorators/index.js';
 import { RoleEnum } from '../../../../shared/enums/index.js';
 
 /**
@@ -18,6 +19,10 @@ import { RoleEnum } from '../../../../shared/enums/index.js';
  *   VEHICLE_MAINTENANCE_NOT_FOUND     404 — No maintenance with the given id.
  *   INVALID_MAINTENANCE_DATE_RANGE    400 — `from` is after `to`.
  *   INVALID_MAINTENANCE_TRANSITION    409 — Only pending → in_progress → completed is allowed.
+ *   VEHICLE_FAILURE_DATA_INCOMPLETE   422 — Only one of the failure fields was sent.
+ *   VEHICLE_FAILURE_TIME_INVALID      422 — The failure is in the future.
+ *   VEHICLE_FAILURE_INCIDENT_INVALID  422 — The incident is not of a route of this vehicle.
+ *   VEHICLE_FAILURE_DUPLICATE         409 — The same failure is already registered.
  *   VEHICLE_HAS_ACTIVE_BATCHES        409 — The incident would put the vehicle in maintenance while it has confirmed or in-execution batches (ST-62.1 rule).
  *   INVALID_TOKEN                    401 — JWT is missing, malformed, or expired.
  *   INSUFFICIENT_PERMISSIONS         403 — Authenticated but role does not meet the endpoint requirement.
@@ -54,9 +59,14 @@ export class VehicleMaintenancesController {
     @HttpCode(HttpStatus.CREATED)
     @ApiOperation({
         summary:     'Register an incident on a vehicle',
-        description: 'Registers that an incident of the given `vehicleIncidentTypeId` happened to `vehicleId` (RF-A34, Escenario 1). The record always starts in `pending` status. If that incident type\'s `disablesVehicle` is true, the vehicle is moved to `maintenance` in the same transaction (Escenario 2) — the response\'s `vehicleStatus` reflects it right away — unless it has a `confirmed` or `in_execution` route batch: then nothing is saved and the answer is 409 with the affected batches. Requires supervisor or coordinator role, or root.',
+        description: 'Registers that an incident of the given `vehicleIncidentTypeId` happened to `vehicleId` (RF-A34, Escenario 1). The record always starts in `pending` status. If that incident type\'s `disablesVehicle` is true, the vehicle is moved to `maintenance` in the same transaction (Escenario 2) — the response\'s `vehicleStatus` reflects it right away — unless it has a `confirmed` or `in_execution` route batch: then nothing is saved and the answer is 409 with the affected batches. With `failureOccurredAt` and `failureClassification` it also records the failure behind it, with the route the vehicle was running at that instant; without them only the maintenance is saved. Requires supervisor or coordinator role, or root.',
     })
     @ApiBadRequests({ validation: true, example: ['Description is required.'] })
+    @ApiUnprocessableEntity(
+        { code: 'VEHICLE_FAILURE_DATA_INCOMPLETE', message: 'failureOccurredAt and failureClassification must be sent together.' },
+        { code: 'VEHICLE_FAILURE_TIME_INVALID', message: 'failureOccurredAt cannot be in the future.' },
+        { code: 'VEHICLE_FAILURE_INCIDENT_INVALID', message: 'dispatchIncidentId must be an incident of a route of this vehicle.' },
+    )
     @ApiCreatedResponse({ type: VehicleMaintenanceDto })
     @ApiNotFound(
         { code: 'VEHICLE_NOT_FOUND', message: 'Vehicle not found.' },
@@ -78,8 +88,8 @@ export class VehicleMaintenancesController {
     })
     @ApiUnauthorized({ code: 'INVALID_TOKEN', message: 'Invalid or expired token.' })
     @ApiForbidden({ code: 'INSUFFICIENT_PERMISSIONS', message: 'You do not have permission.' })
-    async create(@Body() dto: CreateVehicleMaintenanceDto): Promise<VehicleMaintenanceDto> {
-        return await this.vehicleMaintenancesService.create(dto);
+    async create(@Body() dto: CreateVehicleMaintenanceDto, @CurrentUser('id') actorUserId: number): Promise<VehicleMaintenanceDto> {
+        return await this.vehicleMaintenancesService.create(dto, actorUserId);
     }
 
     @Patch(':id/status')
