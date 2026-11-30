@@ -102,3 +102,21 @@ export function periodStarts(from: string, to: string, granularity: OtdGranulari
 
 /** Shows morning before afternoon, and the promises with no window last. */
 export const SHIFT_ORDER: readonly PromiseShift[] = ['morning', 'afternoon', 'unknown'];
+
+/**
+ * The outcome a case list can be filtered by: the four classes of the cohort and, apart, the deliveries a cancellation
+ * left out of it (so the cancellations can be documented: who asked, when). The default list is the cohort only.
+ */
+export enum OtdCaseOutcome {
+    ON_TIME                = 'on_time',
+    LATE                   = 'late',
+    OPEN_OVERDUE           = 'open_overdue',
+    CLOSED_UNDELIVERED     = 'closed_undelivered',
+    EXCLUDED_BY_CANCELLATION = 'excluded_by_cancellation',
+}
+
+/** What the classified cohort calls the deliveries a cancellation left out. */
+export const EXCLUDED_SQL_OUTCOME = 'excluded';
+
+export const toSqlOutcome = (outcome: OtdCaseOutcome): string => (outcome === OtdCaseOutcome.EXCLUDED_BY_CANCELLATION ? EXCLUDED_SQL_OUTCOME : outcome);
+export const fromSqlOutcome = (outcome: string): OtdCaseOutcome => (outcome === EXCLUDED_SQL_OUTCOME ? OtdCaseOutcome.EXCLUDED_BY_CANCELLATION : (outcome as OtdCaseOutcome));

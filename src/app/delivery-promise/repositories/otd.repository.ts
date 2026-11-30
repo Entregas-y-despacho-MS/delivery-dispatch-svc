@@ -29,8 +29,9 @@ const CLOSED_UNDELIVERED_STATUSES_SQL = TERMINAL_DISPATCH_STATUSES.filter((statu
 export const MEASURED_COHORT_CTE = `
     measured AS (
         SELECT d.dispatch_id, d.delivery_zone_id AS zone_id, d.service_level_id, s.name AS status, d.closed_at,
-               mp.window_start, mp.window_end, mp.source, mp.replaced_after_expiry,
-               mp.has_reconstructed_events AS reconstructed, mp.excluded_by_cancellation AS excluded
+               mp.window_start, mp.window_end, mp.source, mp.requested_by, mp.promise_count, mp.replaced_after_expiry,
+               mp.has_reconstructed_events AS reconstructed, mp.excluded_by_cancellation AS excluded,
+               mp.cancelled_at, mp.cancellation_source, mp.cancellation_requested_by
           FROM dispatch_measured_promises mp
           JOIN dispatches d ON d.dispatch_id = mp.dispatch_id
           JOIN dispatch_types t ON t.dispatch_type_id = d.dispatch_type_id AND t.name = 'delivery'
