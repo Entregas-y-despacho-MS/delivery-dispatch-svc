@@ -34,11 +34,12 @@ export class PlanningCutoffDispatch extends BaseCreated {
     @Column({ name: 'exclusion_detail', type: 'text', nullable: true })
     exclusionDetail: string | null;
 
-    @Column({ name: 'route_batch_id', type: 'int' })
-    routeBatchId: number;
+    /** `null`, with `routeVersion`, for a dispatch that had no batch at the cutoff. */
+    @Column({ name: 'route_batch_id', type: 'int', nullable: true })
+    routeBatchId: number | null;
 
-    @Column({ name: 'route_version', type: 'int' })
-    routeVersion: number;
+    @Column({ name: 'route_version', type: 'int', nullable: true })
+    routeVersion: number | null;
 
     @Column({ name: 'dispatch_type_id', type: 'int' })
     dispatchTypeId: number;
@@ -52,6 +53,20 @@ export class PlanningCutoffDispatch extends BaseCreated {
     @Column({ name: 'scheduled_window_start', type: 'timestamptz', nullable: true })
     scheduledWindowStart: Date | null;
 
+    /** `null`: not known (a cutoff without rule versions). */
+    @Column({ name: 'route_confirmed_at_cutoff', type: 'boolean', nullable: true })
+    routeConfirmedAtCutoff: boolean | null;
+
+    @Column({ name: 'confirmed_manifest_id', type: 'int', nullable: true })
+    confirmedManifestId: number | null;
+
+    /** Why an eligible dispatch had no confirmed route; both `null` when it is not known. */
+    @Column({ name: 'block_reason_code', type: 'varchar', length: 40, nullable: true })
+    blockReasonCode: string | null;
+
+    @Column({ name: 'block_reason_detail', type: 'text', nullable: true })
+    blockReasonDetail: string | null;
+
     @ManyToOne(() => PlanningCutoff, { onDelete: 'RESTRICT' })
     @JoinColumn({ name: 'planning_cutoff_id' })
     planningCutoff: PlanningCutoff;
@@ -62,7 +77,7 @@ export class PlanningCutoffDispatch extends BaseCreated {
 
     @ManyToOne(() => RouteBatch, { onDelete: 'RESTRICT' })
     @JoinColumn({ name: 'route_batch_id' })
-    routeBatch: RouteBatch;
+    routeBatch: RouteBatch | null;
 
     @ManyToOne(() => DispatchType, { onDelete: 'RESTRICT' })
     @JoinColumn({ name: 'dispatch_type_id' })
