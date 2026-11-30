@@ -274,6 +274,9 @@ export class DriverDelayReportDto extends DelayFiguresDto {
     @ApiProperty({ type: 'integer', description: "Expired deliveries no driver could execute (not in the rate)" })
     notExecutable!: number;
 
+    @ApiProperty({ type: 'integer', description: "Executable ones marked as delivered with no closing time: they cannot be judged (not in the rate)" })
+    withoutClosingTime!: number;
+
     @ApiProperty({ type: () => [DelayTrendPointDto], description: "The same figures by period" })
     trend!: DelayTrendPointDto[];
 }

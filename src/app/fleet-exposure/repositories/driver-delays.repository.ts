@@ -19,6 +19,8 @@ export interface DelayFilters {
  * up to that instant, the last one of each route, keeping the routes that still listed the stop (not held back), the newest. And
  * that driver had accepted that route by then, with the stop not failing the load check. One row per delivery.
  *
+ * A delivery marked as delivered with no closing time cannot be judged: it is not an opportunity and is counted apart.
+ *
  * `late`: not delivered by the end of the promise (delivering before the window opens is not a delay). `cause`: the last
  * confirmation made for that promise, or `unattributed`; `NULL` when it was not late. `shift` is morning when the promise starts
  * before 12:00 in Bolivia.
@@ -74,7 +76,8 @@ const OPPORTUNITIES_CTE = `
          WHERE ($4::text IS NULL OR v.type = $4::text)
            AND ($5::text IS NULL OR a.shift = $5::text)
     ), judged AS (
-        SELECT x.*, NOT (x.status = 'delivered' AND x.closed_at IS NOT NULL AND x.closed_at <= x.window_end) AS late
+        SELECT x.*, x.status = 'delivered' AND x.closed_at IS NULL AS undated,
+               NOT (x.status = 'delivered' AND x.closed_at IS NOT NULL AND x.closed_at <= x.window_end) AS late
           FROM executable x
     ), opportunities AS (
         SELECT j.*,
@@ -87,7 +90,7 @@ const OPPORTUNITIES_CTE = `
                    AND dc.driver_id = j.driver_id
                  ORDER BY dc.dispatch_delay_cause_id DESC LIMIT 1
           ) c ON j.late
-         WHERE j.was_executable
+         WHERE j.was_executable AND NOT j.undated
     )`;
 
 const COUNTS = `
@@ -107,6 +110,12 @@ export interface DelayCounts {
     late: number;
     attributable: number;
     unattributed: number;
+}
+
+export interface DelayTotals extends DelayCounts {
+    byCause: Record<string, number>;
+    notExecutable: number;
+    withoutClosingTime: number;
 }
 
 export interface DelayDriverRow extends DelayCounts {
@@ -153,13 +162,14 @@ export interface LateOpportunity {
 export class DriverDelaysRepository {
     constructor(@InjectDataSource() private readonly dataSource: DataSource) {}
 
-    /** The totals, with the late ones by cause and the expired deliveries no driver could execute. */
-    async totals(filters: DelayFilters, now: Date): Promise<DelayCounts & { byCause: Record<string, number>; notExecutable: number }> {
-        const [row]: (DelayCounts & { byCause: Record<string, number> | null; notExecutable: number })[] = await this.dataSource.query(
+    /** The totals, with the late ones by cause and the expired deliveries left out: not executable, or with no closing time. */
+    async totals(filters: DelayFilters, now: Date): Promise<DelayTotals> {
+        const [row]: (Omit<DelayTotals, 'byCause'> & { byCause: Record<string, number> | null })[] = await this.dataSource.query(
             `WITH ${OPPORTUNITIES_CTE}
              SELECT ${COUNTS},
                     (SELECT jsonb_object_agg(cause, total) FROM (SELECT cause, COUNT(*)::int AS total FROM opportunities WHERE late GROUP BY cause) g) AS "byCause",
-                    (SELECT COUNT(*)::int FROM judged WHERE NOT was_executable) AS "notExecutable"
+                    (SELECT COUNT(*)::int FROM judged WHERE NOT was_executable) AS "notExecutable",
+                    (SELECT COUNT(*)::int FROM judged WHERE was_executable AND undated) AS "withoutClosingTime"
                FROM opportunities`,
             params(filters, now),
         );

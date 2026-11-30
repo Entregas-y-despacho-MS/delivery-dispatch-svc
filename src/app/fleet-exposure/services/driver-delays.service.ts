@@ -54,6 +54,7 @@ export class DriverDelaysService {
             ...await this.judged(totals, params),
             byCause: countsByCause(totals.byCause),
             notExecutable: totals.notExecutable,
+            withoutClosingTime: totals.withoutClosingTime,
             trend: trend.map((point) => ({ ...point, value: percentage(point.attributable, point.opportunities) })),
         };
     }
@@ -78,6 +79,8 @@ export class DriverDelaysService {
     }
 
     async history(dispatchId: number): Promise<DelayCauseHistoryDto> {
+        const found: unknown[] = await this.dataSource.query(`SELECT 1 FROM dispatches WHERE dispatch_id = $1`, [dispatchId]);
+        if (found.length === 0) throw new DispatchNotFoundException();
         return { data: await this.repository.history(dispatchId) };
     }
 

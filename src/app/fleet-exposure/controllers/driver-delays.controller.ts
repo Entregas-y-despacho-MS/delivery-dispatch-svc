@@ -30,7 +30,7 @@ export class DriverDelaysController {
     @Roles(RoleEnum.COORDINATOR, RoleEnum.SUPERVISOR)
     @ApiOperation({
         summary: 'Delays confirmed as under the driver’s control',
-        description: 'Over the deliveries whose measured promise expired in the range and that a driver could execute (the one who held it when it expired, having accepted the route by then, not held back by the load check, not cancelled in time): the late ones confirmed as `driver_controllable` × 100. Late ones without confirmation are `unattributed` and never count against anyone. Expired deliveries nobody could execute are only counted in `notExecutable`. Without opportunities the value is `null` (`nd`). `evaluation` applies the KPI rule and its minimum sample.',
+        description: 'Over the deliveries whose measured promise expired in the range and that a driver could execute (the one who held it when it expired, having accepted the route by then, not held back by the load check, not cancelled in time): the late ones confirmed as `driver_controllable` × 100. Late ones without confirmation are `unattributed` and never count against anyone. Expired deliveries nobody could execute are only counted in `notExecutable`, and the ones marked as delivered with no closing time (they cannot be judged) in `withoutClosingTime`. Without opportunities the value is `null` (`nd`). `evaluation` applies the KPI rule and its minimum sample.',
     })
     @ApiBadRequests({ validation: true, errors: [RANGE_ERROR], example: ["The 'shift' parameter must be one of: morning, afternoon."] })
     @ApiOkResponse({ type: DriverDelayReportDto, description: 'The rate, its counts by cause, the status and the trend' })
@@ -74,6 +74,7 @@ export class DriverDelaysController {
     @ApiIdParam('Dispatch')
     @ApiBadRequests({ id: true })
     @ApiOkResponse({ type: DelayCauseHistoryDto, description: 'The confirmations of the delivery' })
+    @ApiNotFound({ code: 'DISPATCH_NOT_FOUND', message: 'Dispatch not found.' })
     @ApiUnauthorized({ code: 'INVALID_TOKEN', message: 'Invalid or expired token.' })
     @ApiForbidden({ code: 'INSUFFICIENT_PERMISSIONS', message: 'You do not have permission to perform this action.' })
     async history(@Param('id', ParseIdPipe) dispatchId: number): Promise<DelayCauseHistoryDto> {
