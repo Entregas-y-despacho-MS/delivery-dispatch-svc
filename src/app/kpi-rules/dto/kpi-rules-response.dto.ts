@@ -109,6 +109,60 @@ export class KpiRuleHistoryDto {
     entries!: KpiRuleHistoryEntryDto[];
 }
 
+export class KpiRuleRetiredDto {
+    @ApiProperty({ type: String, description: 'Code of the indicator' })
+    code!: string;
+
+    @ApiProperty({ type: 'integer', nullable: true, description: 'Zone of the retired exception; null is the global rule' })
+    deliveryZoneId!: number | null;
+
+    @ApiProperty({ type: 'integer', description: 'Version that was closed' })
+    ruleVersionId!: number;
+
+    @ApiProperty({ type: String, format: 'date', description: 'First Bolivia day the rule is no longer in force. From then on the indicator is only informative in that scope, unless a new version is set' })
+    validTo!: string;
+}
+
+export class KpiRuleEditorDto {
+    @ApiProperty({ type: 'integer', description: 'Permission ID' })
+    id!: number;
+
+    @ApiProperty({ type: String, description: 'Code of the indicator whose rules the user may edit' })
+    kpiCode!: string;
+
+    @ApiProperty({ type: () => KpiRuleActorDto, description: 'User who may edit' })
+    user!: KpiRuleActorDto;
+
+    @ApiProperty({ type: String, description: 'Current role of that user' })
+    role!: string;
+
+    @ApiProperty({ type: () => KpiRuleActorDto, description: 'Who granted it' })
+    grantedBy!: KpiRuleActorDto;
+
+    @ApiProperty({ type: String, description: 'Why it was granted' })
+    grantReason!: string;
+
+    @ApiProperty({ type: String, format: 'date-time', description: 'When it was granted (UTC)' })
+    grantedAt!: Date;
+
+    @ApiProperty({ type: () => KpiRuleActorDto, nullable: true, description: 'Who revoked it; null while in force' })
+    revokedBy!: KpiRuleActorDto | null;
+
+    @ApiProperty({ type: String, nullable: true, description: 'Why it was revoked; null while in force' })
+    revokeReason!: string | null;
+
+    @ApiProperty({ type: String, format: 'date-time', nullable: true, description: 'When it was revoked (UTC); null while in force' })
+    revokedAt!: Date | null;
+}
+
+export class KpiRuleMyPermissionsDto {
+    @ApiProperty({ type: Boolean, description: 'true for the administrator and root: they edit the rules of every indicator without a permission' })
+    canEditAll!: boolean;
+
+    @ApiProperty({ type: [String], description: 'Codes of the indicators this user may edit through a permission in force. Empty when `canEditAll` is true' })
+    kpiCodes!: string[];
+}
+
 export class KpiEvaluationDto {
     @ApiProperty({ type: String, description: 'Code of the indicator' })
     code!: string;

@@ -77,6 +77,8 @@ Cada fila es un handler decorado con `@AuditAction`. El catálogo (`domain/admin
 | `catalog.changed` | catalog | POST, PUT /reschedule-reasons | `RescheduleReasonsController.create, update` | `admin-audit-settings-catalogs` |
 | `catalog.changed` | catalog | POST, PUT, DELETE /service-levels | `ServiceLevelsController.create, update, remove` | `admin-audit-settings-catalogs` |
 | `catalog.changed` | catalog | POST, PUT /vehicle-incident-types | `VehicleIncidentTypesController.create, update` | `admin-audit-settings-catalogs` |
+| `kpi_rule.changed` | kpi_rule | POST /kpi-rules/:code/versions, POST /kpi-rules/:code/retire | `KpiRulesController.createVersion, retire` | `kpi-rules` |
+| `kpi_rule_editor.changed` | kpi_rule_editor | POST /kpi-rules/editors, POST /kpi-rules/editors/:id/revoke | `KpiRuleEditorsController.grant, revoke` | `kpi-rules` |
 | `vehicle.changed` | vehicle | POST /vehicles, PUT /vehicles/:id, PATCH /vehicles/:id/status, DELETE /vehicles/:id | `VehiclesController.create, update, changeStatus, remove` | `admin-audit-fleet` |
 | `tracking_link.revealed` | dispatch | POST /dispatches/change-requests/:id/tracking-link | `CustomerChangeRequestsController.revealTrackingLink` | `admin-audit-dispatch-decisions` |
 | `planning.run` | planning | POST /planning/generate, /planning/cutoff | `PlanningController.generate, cutoff` | `admin-audit-planning-batches` |
@@ -102,6 +104,8 @@ Qué guarda `metadata` según la acción (valores fijos del código, campos decl
 | `setting.updated` | `value` (por clave) y, si el cambio se guardó, `settingsVersion` (versión que produjo) y `previousValue` (valor reemplazado); o los tres umbrales, `settingsVersion`, `previous<Umbral>` y `setting: alert-thresholds`. Una solicitud denegada o rechazada no los lleva: no hubo cambio ni versión. Los valores son reglas de negocio, nunca secretos (ST-310.1) |
 | `catalog.changed` | `catalog` y `operation` (`create`, `update`, `delete`) |
 | `vehicle.changed` | `operation` (`create`, `status`, `update`, `delete`) y `status` en el cambio de estado |
+| `kpi_rule.changed` | `operation` (`version` o `retire`), la zona (`deliveryZoneId`), los valores de la regla o `validTo`, y el motivo (`changeReason` o `reason`, cortado a 200 caracteres: el texto completo vive en `kpi_rule_versions`). `entity_id` es el código del indicador |
+| `kpi_rule_editor.changed` | `operation` (`grant` o `revoke`), `kpiCode`, `userId` (quien recibe el permiso) y `reason`. `entity_id` es el id del permiso |
 | `planning.run` | `task`: `generate` o `cutoff` |
 | `audit.exported` | `format`, la ventana (`from`, `to`) y los filtros pedidos (`actorId`, `actorRole`, `action`, `entityType`, `entityId`, `result`, `correlationId`, `order`), tal como llegaron en el query string; sin `entity_id` |
 | `route_batch.approved` | `stage`: `promises` o `final` |
