@@ -49,12 +49,6 @@ const COMPLAINT_CASES_SQL = `
 
 const RATINGS_SQL = 'SELECT score FROM dispatch_ratings WHERE dispatch_id = ANY($1::int[]) ORDER BY dispatch_rating_id';
 
-/** The incidents of the given dispatches that have this reason: their id is the key the attempts list them by. */
-const INCIDENT_IDS_BY_REASON_SQL = `
-    SELECT dispatch_incident_id::text AS id
-      FROM dispatch_incidents
-     WHERE incident_reason_id = $1::int AND dispatch_id = ANY($2::int[])`;
-
 export interface PromiseCohortRow {
     dispatchId: number;
     cancelled: boolean;
@@ -105,11 +99,5 @@ export class QualityRepository {
         if (dispatchIds.length === 0) return [];
         const rows: { score: number }[] = await this.dataSource.query(RATINGS_SQL, [dispatchIds]);
         return rows.map((row) => Number(row.score));
-    }
-
-    async listIncidentIdsByReason(incidentReasonId: number, dispatchIds: number[]): Promise<Set<string>> {
-        if (dispatchIds.length === 0) return new Set();
-        const rows: { id: string }[] = await this.dataSource.query(INCIDENT_IDS_BY_REASON_SQL, [incidentReasonId, dispatchIds]);
-        return new Set(rows.map((row) => row.id));
     }
 }

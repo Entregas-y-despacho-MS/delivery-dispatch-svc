@@ -135,6 +135,13 @@ describe('GET /reports/execution-incidents (e2e, ST-385.2)', () => {
         // Outside the cohort: G started one minute before the range, F right after it; both have an incident that must not be counted.
         await delivery('G', utc('06-05', '03:59'), [[ABSENT, utc('06-05', '04:30')]], 'delivered');
         await delivery('F', utc('07-01', '04:00'), [[ABSENT, utc('07-01', '05:00')]], 'delivered');
+        // J: went in transit on 4 June, came back and went in transit again on 12 June, where it reported an incident. The FIRST time decides the period: it is in the
+        // 4 June cohort (its fact says it started on the 4th), never in the range of the 12th.
+        await insertDispatch('J', 'in_transit', zone.MAIN);
+        await startEvent('J', utc('06-04', '15:00'));
+        await startEvent('J', utc('06-12', '15:00'));
+        await incident('J', ABSENT, utc('06-12', '15:30'));
+        await moveTo('J', 'delivered');
         // X: an incident registered before the execution (the delivery is only «assigned»): no fact. Z: delivered with no start event: counted apart, not in the cohort.
         await insertDispatch('X', 'assigned', zone.MAIN);
         await incident('X', ABSENT, utc('06-10', '14:00'));
@@ -276,8 +283,19 @@ describe('GET /reports/execution-incidents (e2e, ST-385.2)', () => {
             expect(body.kpi.denominator).toBe(7);
             const first = await get({ from: '2021-06-05', to: '2021-06-05' });
             expect(first.body.kpi).toMatchObject({ denominator: 1, numerator: 0, value: 0 });
+            // 4 June (Bolivia): G (23:59) and J (11:00, its first time on the road) started; both reported an incident.
             const eve = await get({ from: '2021-06-04', to: '2021-06-04' });
-            expect(eve.body.kpi).toMatchObject({ denominator: 1, numerator: 1, value: 100 });
+            expect(eve.body.kpi).toMatchObject({ denominator: 2, numerator: 2, value: 100 });
+        });
+
+        it('a delivery that went back on the road starts once, the first time: J is in the 4 June cohort and not in the range of its second entry', async () => {
+            const second = await get({ from: '2021-06-12', to: '2021-06-12', limit: 100 });
+            expect(second.body.events.data.map((item: { dispatchId: number }) => item.dispatchId)).not.toContain(dispatchOf.J);
+            expect(second.body.kpi.denominator).toBe(1); // B started on the 12th; J did not start again
+            const first = await get({ from: '2021-06-04', to: '2021-06-04', limit: 100 });
+            const ofJ = first.body.events.data.filter((item: { dispatchId: number }) => item.dispatchId === dispatchOf.J);
+            expect(ofJ).toHaveLength(1);
+            expect(ofJ[0].executionStartedAt).toBe('2021-06-04T15:00:00.000Z');
         });
 
         it('an incident registered before the execution has no fact and a delivery without a start event stays out of the cohort, counted apart', async () => {
