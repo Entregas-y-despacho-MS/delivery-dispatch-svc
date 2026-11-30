@@ -4,6 +4,7 @@ import { IsDateString, IsIn, IsInt, IsOptional, Matches, Max, Min } from 'class-
 import { INT4_MAX } from '../../../shared/constants/int4.js';
 import { DispatchStatusEnum } from '../../../shared/enums/dispatch-status.enum.js';
 import { OtdBasis } from '../domain/otd-basis.js';
+import { OtdDimension, OtdGranularity } from '../domain/otd-series.js';
 
 const DATE_MESSAGE = (name: string) => `The '${name}' parameter must be a valid date in YYYY-MM-DD format.`;
 const STATUSES = Object.values(DispatchStatusEnum);
@@ -65,4 +66,17 @@ export class DeliveryBacklogParamsDto extends DeliveryPromiseFiltersDto {
     @Min(1, { message: "The 'overdueLimit' parameter must be >= 1." })
     @Max(OVERDUE_LIST_MAX_LIMIT, { message: `The 'overdueLimit' parameter must be <= ${OVERDUE_LIST_MAX_LIMIT}.` })
     overdueLimit?: number;
+}
+
+export class OtdTrendParamsDto extends DeliveryPromiseFiltersDto {
+    @ApiPropertyOptional({ enum: OtdGranularity, default: OtdGranularity.DAY, description: 'Size of the periods: `day` (default) or `week` (named by its Monday)' })
+    @IsOptional()
+    @IsIn(Object.values(OtdGranularity), { message: "The 'granularity' parameter must be one of: day, week." })
+    granularity?: OtdGranularity;
+}
+
+export class OtdBreakdownParamsDto extends DeliveryPromiseFiltersDto {
+    @ApiProperty({ enum: OtdDimension, description: 'What the cohort is split by: the day the promise expired (`date`), delivery zone (`zone`), shift of the promise (`shift`, morning or afternoon by the Bolivia hour it starts) or service level (`serviceLevel`)' })
+    @IsIn(Object.values(OtdDimension), { message: "The 'by' parameter must be one of: date, zone, shift, serviceLevel." })
+    by!: OtdDimension;
 }

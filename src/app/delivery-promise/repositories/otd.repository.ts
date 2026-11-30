@@ -57,7 +57,7 @@ export const MEASURED_COHORT_CTE = `
  * so the rate is N/D instead of being computed over an incomplete cohort. They are placed by the window they hold today,
  * the only date left for them.
  */
-const UNMEASURABLE_SQL = `
+export const UNMEASURABLE_SQL = `
     SELECT COUNT(*)::int AS n
       FROM dispatches d
       JOIN dispatch_types t ON t.dispatch_type_id = d.dispatch_type_id AND t.name = 'delivery'
