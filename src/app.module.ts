@@ -73,6 +73,7 @@ import { SupplierPickupComplianceModule } from './app/supplier-pickup-compliance
 import { PlanningPipelineModule } from './app/planning-pipeline/planning-pipeline.module.js';
 import { PlanningSnapshotsModule } from './app/planning-snapshots/planning-snapshots.module.js';
 import { FleetKpisModule } from './app/fleet-kpis/fleet-kpis.module.js';
+import { KpiRulesModule } from './app/kpi-rules/kpi-rules.module.js';
 import { OperationalAlertsModule } from './modules/operational-alerts/operational-alerts.module.js';
 import { FleetReportsModule } from './app/fleet-reports/fleet-reports.module.js';
 
@@ -111,6 +112,7 @@ import { FleetReportsModule } from './app/fleet-reports/fleet-reports.module.js'
     PlanningPipelineModule,
     PlanningSnapshotsModule,
     FleetKpisModule,
+    KpiRulesModule,
     OperationalAlertsModule,
     FleetReportsModule,
     DispatchEvidenceModule,

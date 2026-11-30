@@ -32,6 +32,10 @@ export class OperationalAlertDto {
     vehicleId!: number | null;
 
     @DtoField()
+    @ApiProperty({ type: 'integer', nullable: true, example: 3, description: 'Indicator (KPI ID) the alert concerns (kpi_event_count). null for the other kinds' })
+    kpiId!: number | null;
+
+    @DtoField()
     @ApiProperty({ type: 'object', properties: {}, additionalProperties: true, example: { reasonCode: 'INC-ACCIDENT' }, description: 'Extra context specific to the kind (e.g. the incident reason code, the measured value against its threshold)' })
     detail!: Record<string, unknown>;
 

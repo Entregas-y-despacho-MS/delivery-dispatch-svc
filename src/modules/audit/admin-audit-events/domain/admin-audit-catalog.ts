@@ -39,6 +39,10 @@ export const ADMIN_AUDIT_CATALOG = {
         ],
     },
 
+    // Rules of the seven indicators (ST-388.2)
+    'kpi_rule.changed':       { entityType: 'kpi_rule', description: 'Set a new version of the rule of an indicator or retire it', endpoints: ['POST /kpi-rules/:code/versions', 'POST /kpi-rules/:code/retire'] },
+    'kpi_rule_editor.changed': { entityType: 'kpi_rule_editor', description: 'Grant or revoke the permission to edit the rules of an indicator', endpoints: ['POST /kpi-rules/editors', 'POST /kpi-rules/editors/:id/revoke'] },
+
     // Fleet
     'vehicle.changed':        { entityType: 'vehicle', description: 'Create, edit, delete a vehicle or change its status', endpoints: ['POST /vehicles', 'PUT /vehicles/:id', 'PATCH /vehicles/:id/status', 'DELETE /vehicles/:id'] },
 
