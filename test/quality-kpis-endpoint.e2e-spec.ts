@@ -2,12 +2,11 @@
 // paginación y N/D. El cálculo en sí lo cubre test/quality-kpis.e2e-spec.ts (ST-300.1); acá se prueba el contrato del endpoint.
 // Los datos viven en abril de 2020 y en zonas propias de la corrida: todas las consultas llevan `zoneId`, así que ningún otro dato las toca.
 // Cifras esperadas, recalculadas a mano (zona MAIN):
-//   intentos: A 1, B 2 (el primero termina en incidencia reportada DOS veces), C 1 = 4; con incidencia: 1 → 25.0
+//   iniciaron (ST-385.2): A, B, C = 3; con incidencia válida: B (reportada DOS veces: 2 eventos, 1 despacho) → 1/3 = 33.3
 //   elegibles: A, B, C = 3; reprogramados (cambió la ventana): B = 1 → 33.3
 //   entregados: A, B, C = 3; casos: A (decidido, 60 min) y B (abierto) = 2 → 66.7; mediana 60 con n = 1; abiertos 1
 //   rating (solo supervisor y root): 5 y 3 → 4.0 con n = 2
-// Ojo: la cobertura de intentos es GLOBAL (primer in_transit instrumentado de toda la base), no por zona. La suite siembra el suyo en 2020-04-02; un evento
-// anterior que otra suite deje sin borrar haría fallar el caso «available: true» del primer test. No cubre root: su paso por el guard es el bypass genérico del RolesGuard.
+// No cubre root: su paso por el guard es el bypass genérico del RolesGuard.
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
@@ -63,9 +62,14 @@ describe('GET /reports/quality (e2e, ST-300.2)', () => {
             [dispatchOf[key], options.clientEventId ?? null, options.reason ?? null, JSON.stringify({ previousStatus: previous, status }), createdAt],
         );
 
+    // The database writes the fact of ST-385.1 only while the delivery is `in_transit` and after its start event: the dispatch goes on the road for the insert.
     const incident = async (key: string, reason: string, createdAt: string) => {
         const id = randomUUID();
-        await db.query(`INSERT INTO dispatch_incidents (dispatch_incident_id, dispatch_id, incident_reason_id) VALUES ($1, $2, $3)`, [id, dispatchOf[key], reasonIds[reason]]);
+        const [{ dispatch_status_id: original, closed_at: closedAt }] = await db.query(`SELECT dispatch_status_id, closed_at FROM dispatches WHERE dispatch_id = $1`, [dispatchOf[key]]);
+        await db.query(`UPDATE dispatches SET dispatch_status_id = $2 WHERE dispatch_id = $1`, [dispatchOf[key], statusIds.in_transit]);
+        await db.query(`INSERT INTO dispatch_incidents (dispatch_incident_id, dispatch_id, incident_reason_id, created_at, updated_at) VALUES ($1, $2, $3, $4, $4)`, [id, dispatchOf[key], reasonIds[reason], createdAt]);
+        // Leaving and coming back to the status moves the closing time: it is put back as it was.
+        await db.query(`UPDATE dispatches SET dispatch_status_id = $2, closed_at = $3 WHERE dispatch_id = $1`, [dispatchOf[key], original, closedAt]);
         await event(key, 'incident', 'in_transit', createdAt, { clientEventId: id, reason });
     };
 
@@ -114,19 +118,19 @@ describe('GET /reports/quality (e2e, ST-300.2)', () => {
         [{ dispatch_type_id: deliveryTypeId }] = await db.query(`SELECT dispatch_type_id FROM dispatch_types WHERE name = 'delivery'`);
         [{ reschedule_reason_id: rescheduleReasonId }] = await db.query(`SELECT reschedule_reason_id FROM reschedule_reasons WHERE code = 'RES-CLI-SELF'`);
 
-        // Other zone, before the range: its trip (April 2) is the first one the backend wrote, so the instrumented period starts there.
+        // Other zone, before the range: a delivery that started on April 2.
         await insertDispatch('PRE', 'delivered', '02', zone.OTHER);
         await event('PRE', 'in_transit', 'out_for_delivery', at('02', '17:00'));
         await event('PRE', 'delivered', 'in_transit', at('02', '19:00'));
 
-        // A: one attempt; a decided case of 60 minutes (DAMAGED); rating 5.
+        // A: no incident; a decided case of 60 minutes (DAMAGED); rating 5.
         await insertDispatch('A', 'delivered', '10', zone.MAIN);
         await event('A', 'in_transit', 'out_for_delivery', at('10', '17:00'));
         await event('A', 'delivered', 'in_transit', at('10', '19:00'));
         await complaintCase('A', 'DAMAGED', at('11', '09:00'), { startedAt: at('11', '10:00'), decidedAt: at('11', '11:00') });
         await db.query(`INSERT INTO dispatch_ratings (dispatch_id, score) VALUES ($1, 5)`, [dispatchOf.A]);
 
-        // B: attempt 1 ends in an incident reported twice, attempt 2 delivered; the window changed once; an open case (LATE).
+        // B: an incident reported twice on the road (two events, one delivery), then delivered; the window changed once; an open case (LATE).
         await insertDispatch('B', 'delivered', '12', zone.MAIN);
         await event('B', 'in_transit', 'out_for_delivery', at('12', '17:00'));
         await incident('B', 'INC-CUST-ABSENT', at('12', '17:30'));
@@ -140,7 +144,7 @@ describe('GET /reports/quality (e2e, ST-300.2)', () => {
         );
         await complaintCase('B', 'LATE', at('13', '09:00'));
 
-        // C: one attempt, rating 3, no case, never rescheduled.
+        // C: no incident, rating 3, no case, never rescheduled.
         await insertDispatch('C', 'delivered', '14', zone.MAIN);
         await event('C', 'in_transit', 'out_for_delivery', at('14', '17:00'));
         await event('C', 'delivered', 'in_transit', at('14', '19:00'));
@@ -185,14 +189,15 @@ describe('GET /reports/quality (e2e, ST-300.2)', () => {
             const res = await get({});
             expect(res.status).toBe(200);
             const { incidentRate, rescheduleRate, complaintRate, investigationTime, ratingAverage, responseRate } = res.body.kpis;
-            expect(incidentRate).toMatchObject({ numerator: 1, denominator: 4, n: 4, value: 25, available: true, reason: null });
+            expect(incidentRate).toMatchObject({ numerator: 1, denominator: 3, n: 3, value: 33.3, available: true, reason: null, dateBasis: 'execution_started_at' });
             expect(rescheduleRate).toMatchObject({ numerator: 1, denominator: 3, n: 3, value: 33.3 });
             expect(complaintRate).toMatchObject({ numerator: 2, denominator: 3, n: 3, value: 66.7 });
             expect(investigationTime).toMatchObject({ value: 60, n: 1, available: true });
             expect(ratingAverage).toMatchObject({ value: 4, n: 2, available: true });
             expect(responseRate).toMatchObject({ available: false, reason: 'response_opportunity_not_recorded', value: null });
             expect(res.body.details.complaints.open).toMatchObject({ count: 1 });
-            expect(res.body.details.attempts).toMatchObject({ attemptCount: 4, attemptsWithIncidentCount: 1, incidentEventCount: 2 });
+            expect(res.body.details.executionIncidents).toMatchObject({ startedDispatchCount: 3, affectedDispatchCount: 1, eventCount: 2, withoutStartEventCount: 0 });
+            expect(res.body.details.executionIncidents.byCause.find((c: { key: string }) => c.key === 'customer')).toEqual({ key: 'customer', eventCount: 2, dispatchCount: 1 });
             expect(res.body.period).toEqual({ ...RANGE, timeZone: 'America/La_Paz' });
             expect(res.body.filters).toEqual({ zoneId: zone.MAIN, status: null, incidentReasonId: null, reasonCode: null, rescheduled: null });
             expect(res.body.sources).toEqual(expect.arrayContaining(['dispatch_events', 'delivery_complaint_cases', 'dispatch_ratings']));
@@ -200,7 +205,7 @@ describe('GET /reports/quality (e2e, ST-300.2)', () => {
 
         it('the coordinator reads the same indicators but the rating is N/D, and it is not among the sources', async () => {
             const res = await get({}, 'coordinator');
-            expect(res.body.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 4, value: 25 });
+            expect(res.body.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 3, value: 33.3 });
             expect(res.body.kpis.ratingAverage).toMatchObject({ available: false, value: null, n: 0, reason: 'rating_not_authorized' });
             expect(res.body.sources).not.toContain('dispatch_ratings');
         });
@@ -214,13 +219,11 @@ describe('GET /reports/quality (e2e, ST-300.2)', () => {
             expect(Object.keys(cases.data[0]).sort()).toEqual([
                 'ageMinutes', 'caseId', 'decidedAt', 'dispatchId', 'investigationStartedAt', 'investigationStatus', 'open', 'openedAt', 'reasonCode',
             ]);
-            expect(Object.keys(dispatches.data[0]).sort()).toEqual([
-                'attemptCount', 'attemptsWithIncidentCount', 'dispatchId', 'incidentEventCount', 'reconstructable', 'rescheduled', 'status',
-            ]);
+            expect(Object.keys(dispatches.data[0]).sort()).toEqual(['dispatchId', 'incidentEventCount', 'rescheduled', 'status', 'withIncident']);
             const text = JSON.stringify(res.body);
             for (const forbidden of ['findings', 'Dirección', 'affectedItems', 'evidence', 'trackingCode', 'http']) expect(text).not.toContain(forbidden);
             const b = dispatches.data.find((d: { dispatchId: number }) => d.dispatchId === dispatchOf.B);
-            expect(b).toMatchObject({ attemptCount: 2, attemptsWithIncidentCount: 1, incidentEventCount: 2, rescheduled: true, reconstructable: true });
+            expect(b).toMatchObject({ incidentEventCount: 2, withIncident: true, rescheduled: true, status: 'delivered' });
         });
     });
 
@@ -257,9 +260,9 @@ describe('GET /reports/quality (e2e, ST-300.2)', () => {
 
         it('incidentReasonId narrows the numerator of the incident rate', async () => {
             const absent = await get({ incidentReasonId: reasonIds['INC-CUST-ABSENT'] });
-            expect(absent.body.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 4, value: 25 });
+            expect(absent.body.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 3, value: 33.3 });
             const damaged = await get({ incidentReasonId: reasonIds['INC-PROD-DAMAGED'] });
-            expect(damaged.body.kpis.incidentRate).toMatchObject({ numerator: 0, denominator: 4, value: 0 });
+            expect(damaged.body.kpis.incidentRate).toMatchObject({ numerator: 0, denominator: 3, value: 0 });
         });
 
         it('rescheduled=true leaves one dispatch (one result) and rescheduled=false the other two', async () => {
@@ -268,15 +271,17 @@ describe('GET /reports/quality (e2e, ST-300.2)', () => {
             expect(only.body.tables.dispatches.data[0].dispatchId).toBe(dispatchOf.B);
             expect(only.body.kpis.rescheduleRate).toMatchObject({ numerator: 1, denominator: 1, value: 100 });
             expect(only.body.kpis.complaintRate).toMatchObject({ numerator: 1, denominator: 1 });
+            expect(only.body.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 1, value: 100 });
             const never = await get({ rescheduled: 'false' });
             expect(never.body.tables.dispatches.meta.total).toBe(2);
             expect(never.body.kpis.rescheduleRate).toMatchObject({ numerator: 0, denominator: 2, value: 0 });
+            expect(never.body.kpis.incidentRate).toMatchObject({ numerator: 0, denominator: 2, value: 0 });
         });
 
         it('all of them together, with the status and the zone', async () => {
             const res = await get({ status: 'delivered', rescheduled: 'true', reasonCode: 'LATE', incidentReasonId: reasonIds['INC-CUST-ABSENT'], timeZone: 'America/La_Paz' });
             expect(res.status).toBe(200);
-            expect(res.body.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 2 });
+            expect(res.body.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 1 });
             expect(res.body.kpis.complaintRate).toMatchObject({ numerator: 1, denominator: 1 });
             expect(res.body.tables.cases.data).toHaveLength(1);
         });
@@ -288,19 +293,20 @@ describe('GET /reports/quality (e2e, ST-300.2)', () => {
     });
 
     describe('zero results and N/D', () => {
-        it('a zone with nothing is «Sin datos», never a made-up 0, with empty tables and a 200', async () => {
+        it('a zone with nothing is «Sin datos» (N/D for the incident rate), never a made-up 0, with empty tables and a 200', async () => {
             const res = await get({ zoneId: zone.EMPTY });
             expect(res.status).toBe(200);
-            for (const kpi of [res.body.kpis.incidentRate, res.body.kpis.rescheduleRate, res.body.kpis.complaintRate, res.body.kpis.investigationTime, res.body.kpis.ratingAverage]) {
+            expect(res.body.kpis.incidentRate).toMatchObject({ available: false, value: null, reason: 'empty_cohort' });
+            for (const kpi of [res.body.kpis.rescheduleRate, res.body.kpis.complaintRate, res.body.kpis.investigationTime, res.body.kpis.ratingAverage]) {
                 expect(kpi).toMatchObject({ available: true, value: null });
             }
             expect(res.body.tables.cases).toEqual({ data: [], meta: { page: 1, limit: 10, pages: 0, total: 0 } });
             expect(res.body.tables.dispatches.data).toEqual([]);
         });
 
-        it('a range that starts before the instrumented period makes the incident rate N/D with its cause and keeps the counts', async () => {
-            const res = await get({ from: '2020-04-01' });
-            expect(res.body.kpis.incidentRate).toMatchObject({ available: false, value: null, reason: 'attempt_coverage_incomplete', numerator: 1, denominator: 4 });
+        it('a range where no delivery started makes the incident rate N/D empty_cohort, with the counts at zero', async () => {
+            const res = await get({ from: '2020-04-01', to: '2020-04-04' });
+            expect(res.body.kpis.incidentRate).toMatchObject({ available: false, value: null, reason: 'empty_cohort', numerator: 0, denominator: 0 });
         });
     });
 

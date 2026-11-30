@@ -12,10 +12,13 @@ export enum KpiUnit {
 }
 
 export const KpiUnavailableReason = {
-    ATTEMPT_COVERAGE_INCOMPLETE:    'attempt_coverage_incomplete',
     INVESTIGATION_TIMESTAMP_MISSING: 'investigation_timestamp_missing',
     RATING_NOT_AUTHORIZED:          'rating_not_authorized',
     RESPONSE_OPPORTUNITY_NOT_RECORDED: 'response_opportunity_not_recorded',
+    /** ST-385.2: no delivery of the period has a recorded start of execution, and some that should have one do not. */
+    EXECUTION_START_NOT_RECORDED:   'execution_start_not_recorded',
+    /** ST-385.2: no delivery started its execution in the period. */
+    EMPTY_COHORT:                   'empty_cohort',
 } as const;
 
 export interface QualityKpi {
