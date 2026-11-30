@@ -43,6 +43,10 @@ export const ADMIN_AUDIT_CATALOG = {
     'kpi_rule.changed':       { entityType: 'kpi_rule', description: 'Set a new version of the rule of an indicator or retire it', endpoints: ['POST /kpi-rules/:code/versions', 'POST /kpi-rules/:code/retire'] },
     'kpi_rule_editor.changed': { entityType: 'kpi_rule_editor', description: 'Grant or revoke the permission to edit the rules of an indicator', endpoints: ['POST /kpi-rules/editors', 'POST /kpi-rules/editors/:id/revoke'] },
 
+    // Fleet and delay attribution (ST-386.2)
+    'vehicle_failure.voided': { entityType: 'vehicle_failure', description: 'Discard a wrong or repeated vehicle failure, which leaves the failure indicator', endpoints: ['POST /vehicle-failures/:id/void'] },
+    'delay_cause.confirmed':  { entityType: 'dispatch', description: 'Confirm or take back the cause of a late delivery', endpoints: ['POST /dispatches/:id/delay-causes'] },
+
     // Fleet
     'vehicle.changed':        { entityType: 'vehicle', description: 'Create, edit, delete a vehicle or change its status', endpoints: ['POST /vehicles', 'PUT /vehicles/:id', 'PATCH /vehicles/:id/status', 'DELETE /vehicles/:id'] },
 
