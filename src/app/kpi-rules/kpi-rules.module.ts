@@ -1,6 +1,6 @@
 import { Module } from '@nestjs/common';
 import { OperationalAlertsModule } from '../../modules/operational-alerts/operational-alerts.module.js';
-import { SupplierPickupComplianceModule } from '../supplier-pickup-compliance/supplier-pickup-compliance.module.js';
+import { PickupAppointmentKpiRepository } from '../pickup-appointment-kpi/repositories/pickup-appointment-kpi.repository.js';
 import { KpiRuleEditorsController } from './controllers/kpi-rule-editors.controller.js';
 import { KpiRulesController } from './controllers/kpi-rules.controller.js';
 import { KpiEventAlertsTask } from './kpi-event-alerts.task.js';
@@ -18,12 +18,14 @@ import { KpiRulesService } from './services/kpi-rules.service.js';
  * are read with SQL, not mapped. The alerts are raised through the operational alerts of ES-66.
  */
 @Module({
-    imports: [OperationalAlertsModule, SupplierPickupComplianceModule],
+    imports: [OperationalAlertsModule],
     // KpiRuleEditorsController first: its `editors` and `my-permissions` routes must not be read as an indicator code.
     controllers: [KpiRuleEditorsController, KpiRulesController],
     providers: [
         KpiRulesRepository, KpiRuleWritesRepository, KpiRulesService, KpiRuleEditingService, KpiRuleEditorsService,
         KpiEventCounters, KpiEventAlertsService, KpiEventAlertsTask,
+        // The extra alert of the pickup indicator counts with the repository of ST-387.2 (not its module: that one imports this one).
+        PickupAppointmentKpiRepository,
     ],
     exports: [KpiRulesService],
 })

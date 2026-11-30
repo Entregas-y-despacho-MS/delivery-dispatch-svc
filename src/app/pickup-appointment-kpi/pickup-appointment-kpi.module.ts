@@ -9,6 +9,5 @@ import { PickupAppointmentKpiService } from './services/pickup-appointment-kpi.s
     imports: [KpiRulesModule],
     controllers: [PickupAppointmentKpiController],
     providers: [PickupAppointmentKpiRepository, PickupAppointmentKpiService],
-    exports: [PickupAppointmentKpiRepository],
 })
 export class PickupAppointmentKpiModule {}
