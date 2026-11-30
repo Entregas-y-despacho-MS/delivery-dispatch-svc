@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiExtraModels, ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { KpiEvaluationDto } from '../../kpi-rules/dto/kpi-rules-response.dto.js';
 import { RmaCycleCategory } from '../domain/rma-cycle.js';
 
@@ -79,6 +79,7 @@ export class RmaReceiptPeriodDto {
     to!: string;
 }
 
+@ApiExtraModels(KpiEvaluationDto)
 export class RmaReceiptKpiDto {
     @ApiProperty({ type: String, example: 'rma_receipt_median_days', description: 'Code of the indicator, the one its rule is stored under (KPI 7)' })
     kpiCode!: string;
@@ -128,7 +129,7 @@ export class RmaReceiptKpiDto {
     @ApiProperty({ type: Boolean, description: 'true when a warehouse, zone or status filter narrowed the cohort: a cut is not the indicator, so `evaluation` is null' })
     filtered!: boolean;
 
-    @ApiProperty({ type: KpiEvaluationDto, nullable: true, description: 'Semantic status against the rule in force on the last day of the period (today when the period is still running); null when the cohort was filtered' })
+    @ApiProperty({ allOf: [{ $ref: getSchemaPath(KpiEvaluationDto) }], nullable: true, description: 'Semantic status against the rule in force on the last day of the period (today when the period is still running); null when the cohort was filtered' })
     evaluation!: KpiEvaluationDto | null;
 
     @ApiProperty({ type: 'integer', nullable: true, description: 'Version of the rule that produced the status; null with no rule or no evaluation' })

@@ -61,7 +61,7 @@ export class PickupAppointmentKpiParamsDto {
     @IsIn(CATEGORIES, { message: `The 'category' parameter must be one of: ${CATEGORIES.join(', ')}.` })
     category?: PickupAppointmentCategory;
 
-    @ApiPropertyOptional({ type: 'integer', minimum: 1, maximum: APPOINTMENT_DETAIL_MAX_PAGE, default: 1, description: 'Page of the detail list (starts at 1). Default: 1' })
+    @ApiPropertyOptional({ type: 'integer', minimum: 1, maximum: APPOINTMENT_DETAIL_MAX_PAGE, default: 1, example: 1, description: 'Page of the detail list (starts at 1). Default: 1' })
     @IsOptional()
     @Type(() => Number)
     @IsInt({ message: "The 'page' parameter must be an integer." })
@@ -69,7 +69,7 @@ export class PickupAppointmentKpiParamsDto {
     @Max(APPOINTMENT_DETAIL_MAX_PAGE, { message: `The 'page' parameter must be <= ${APPOINTMENT_DETAIL_MAX_PAGE}.` })
     page: number = 1;
 
-    @ApiPropertyOptional({ type: 'integer', minimum: 1, maximum: APPOINTMENT_DETAIL_MAX_LIMIT, default: 10, description: `Appointments per page of the detail list. Default: 10, maximum: ${APPOINTMENT_DETAIL_MAX_LIMIT}` })
+    @ApiPropertyOptional({ type: 'integer', minimum: 1, maximum: APPOINTMENT_DETAIL_MAX_LIMIT, default: 10, example: 10, description: `Appointments per page of the detail list. Default: 10, maximum: ${APPOINTMENT_DETAIL_MAX_LIMIT}` })
     @IsOptional()
     @Type(() => Number)
     @IsInt({ message: "The 'limit' parameter must be an integer." })
