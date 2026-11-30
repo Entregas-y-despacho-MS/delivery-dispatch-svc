@@ -14,6 +14,7 @@ import {
     ReturnPickupSignatureRequiredException, SupplierPickupConflictException,
 } from './exceptions/supplier-pickup.exception.js';
 import { loadOwnedDispatch } from './owned-dispatch.js';
+import { assertNoOpenReturnPickupException } from '../return-pickup-exception/open-return-pickup-exception.js';
 
 /** Discriminator in `dispatch_events.metadata`, so an eventId of another event cannot be replayed as this one. */
 export const RETURN_PICKUP_COLLECTION_KIND = 'return_pickup_collection';
@@ -65,6 +66,7 @@ export class ReturnPickupService {
         if (await this.complaintUpdates.isRmaCancelled(manager, dispatchId)) {
             throw new SupplierPickupConflictException('RMA_CANCELLED', 'Inventory cancelled the RMA of this pickup; the goods must not be collected.');
         }
+        await assertNoOpenReturnPickupException(manager, dispatchId);
 
         const { originalPackaging, completeParts, noMisuseDamage } = dto.checklist;
         const checklistComplete = originalPackaging && completeParts && noMisuseDamage;

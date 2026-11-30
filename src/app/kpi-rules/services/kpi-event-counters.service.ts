@@ -2,7 +2,9 @@ import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
 import { OPERATING_TIME_ZONE } from '../../../modules/dispatch/dispatches/utils/operating-date.util.js';
-import { SupplierPickupComplianceService } from '../../supplier-pickup-compliance/services/supplier-pickup-compliance.service.js';
+import { BREACH_CATEGORIES } from '../../pickup-appointment-kpi/domain/appointment-cohort.js';
+import { classifyAppointments } from '../../pickup-appointment-kpi/domain/pickup-appointment-report.js';
+import { PickupAppointmentKpiRepository } from '../../pickup-appointment-kpi/repositories/pickup-appointment-kpi.repository.js';
 import type { KpiAlertWindow } from '../domain/kpi-event-alert.js';
 
 /**
@@ -37,8 +39,8 @@ const range = (column: string, from: string, to: string) =>
  * - `execution_incident_rate`: incidents reported by the driver (`dispatch_incidents`), by the zone of the dispatch.
  * - `vehicle_breakdown_rate`: mechanical breakdowns not voided (`vehicle_failure_events`) during an operation, counted for each
  *   vehicle (the inspection alert is per plate). Accidents and routine maintenance are not failures.
- * - `pickup_appointment_compliance`: appointments that were collected late or failed (the same classification as the report of
- *   ST-305.1), for the whole operation: a supplier pickup has no zone of its own.
+ * - `pickup_appointment_compliance`: the breaches of the indicator (late, failed, pending overdue and cancelled after expiry: the same
+ *   classification as `GET /reports/pickup-appointments`, ST-387.2), for the whole operation: a supplier pickup has no zone of its own.
  */
 @Injectable()
 export class KpiEventCounters {
@@ -46,7 +48,7 @@ export class KpiEventCounters {
 
     constructor(
         @InjectDataSource() private readonly dataSource: DataSource,
-        private readonly pickups: SupplierPickupComplianceService,
+        private readonly appointments: PickupAppointmentKpiRepository,
     ) {
         this.counters = {
             execution_incident_rate: { supportsZone: true, count: (window, zoneId) => this.countIncidents(window, zoneId) },
@@ -106,7 +108,7 @@ export class KpiEventCounters {
     }
 
     private async countMissedAppointments(window: KpiAlertWindow): Promise<number> {
-        const report = await this.pickups.getCompliance({ from: window.from, to: window.to });
-        return report.counts.late + report.counts.failed;
+        const rows = await this.appointments.findAppointments({ from: window.from, to: window.to });
+        return classifyAppointments(rows, new Date()).filter((row) => BREACH_CATEGORIES.includes(row.category)).length;
     }
 }

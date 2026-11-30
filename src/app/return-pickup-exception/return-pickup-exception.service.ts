@@ -13,9 +13,10 @@ import { loadOwnedDispatch } from '../supplier-pickup/owned-dispatch.js';
 import type { ReportReturnPickupExceptionDto, ReturnPickupExceptionItemDto } from './dto/report-return-pickup-exception.dto.js';
 import type { ReturnPickupExceptionResponseDto } from './dto/return-pickup-exception-response.dto.js';
 import { ReturnPickupExceptionConflictException, ReturnPickupExceptionInvalidException } from './exceptions/return-pickup-exception.exceptions.js';
+import { RETURN_PICKUP_EXCEPTION_KIND, currentRmaRecordVersion } from './open-return-pickup-exception.js';
 
-/** Discriminator in `dispatch_events.metadata`, so an eventId of another event cannot be replayed as this one. */
-export const RETURN_PICKUP_EXCEPTION_KIND = 'return_pickup_exception';
+export { RETURN_PICKUP_EXCEPTION_KIND };
+
 const RETURN_PICKUP_TYPE = 'warehouse_return_pickup';
 /** The pickup is at the customer's door or on its way with what it collected: the only moments a difference can be found. */
 const REPORTABLE_STATUSES: readonly string[] = ['in_transit', 'picked_up_in_transit'];
@@ -68,7 +69,8 @@ export function exceptionItems(items: ReturnPickupExceptionItemDto[], registered
  * `dispatch.return_pickup.exception_reported` is queued in the outbox, so the app never waits for the broker and a rollback leaves
  * neither. The dispatch **does not change status** (what was not collected is not marked as collected, and nothing is cancelled): the
  * flow waits for Inventory's instruction, which arrives as a new version of the RMA or as its cancellation, and the coordinators are
- * told right after the commit. `eventId` makes a retry answer the original result and send nothing more.
+ * told right after the commit. Until then the pickup cannot be registered as collected nor as arrived
+ * (`assertNoOpenReturnPickupException`). `eventId` makes a retry answer the original result and send nothing more.
  */
 @Injectable()
 export class ReturnPickupExceptionService {
@@ -161,6 +163,9 @@ export class ReturnPickupExceptionService {
             id: dto.incidentId, dispatchId, incidentReasonId: reason.incident_reason_id, description: dto.description ?? null, occurredAt,
         }, { manager });
 
+        // Read before publishing: only a version of the RMA newer than this one answers the difference.
+        const rmaRecordVersion = await currentRmaRecordVersion(manager, dispatch.source_order_ref);
+
         const recordVersion = await this.returnPickups.publishException(manager, {
             pickupDispatchId: dispatchId,
             incidentId: dto.incidentId,
@@ -187,6 +192,7 @@ export class ReturnPickupExceptionService {
                 reasonCode: reason.code,
                 nextStep: dto.nextStep,
                 recordVersion,
+                rmaRecordVersion,
                 items,
                 evidenceIds: dto.evidenceIds ?? [],
                 status: dispatch.status,

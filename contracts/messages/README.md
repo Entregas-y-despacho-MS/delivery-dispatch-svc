@@ -183,7 +183,7 @@ responde se aplican los reintentos de «Publicación y entrega».
 | `pickup_planned` | el recojo quedó planificado (la ruta que lo incluye se confirmó) | `rmaId`, `pickupDispatchId` |
 | `picked_up` | la devolución se retiró | `rmaId`, `pickupDispatchId` |
 | `pickup_failed` | el retiro no se pudo hacer | `rmaId`, `pickupDispatchId`, `reasonCode` (la de la incidencia reportada, o `PICKUP_NOT_COLLECTED` si el chofer marcó `not_delivered`) |
-| `pickup_cancelled` | `inventory.return.cancelled` aplicado | `rmaId`, `pickupDispatchId`, `reasonCode` |
+| `pickup_cancelled` | `inventory.return.cancelled` aplicado | `rmaId`, `reasonCode`; `pickupDispatchId` salvo que la cancelación llegara antes que la aprobación (no hay recojo) |
 | `receipt_complete` | `inventory.receipt.confirmed` con `complete` | `rmaId`, `receiptId`; `pickupDispatchId` si está correlacionado |
 | `receipt_with_differences` | … con `with_differences` | igual |
 | `receipt_rejected` | … con `rejected` | igual |

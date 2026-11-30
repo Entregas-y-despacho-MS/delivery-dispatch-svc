@@ -7,7 +7,5 @@ import { SupplierPickupComplianceService } from './services/supplier-pickup-comp
 @Module({
     controllers: [SupplierPickupComplianceController],
     providers: [SupplierPickupComplianceRepository, SupplierPickupComplianceService],
-    // ST-388.2: the extra alert of the pickup-appointment indicator counts the late and failed appointments with this same classification.
-    exports: [SupplierPickupComplianceService],
 })
 export class SupplierPickupComplianceModule {}
