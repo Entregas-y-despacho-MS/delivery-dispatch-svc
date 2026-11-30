@@ -20,6 +20,10 @@ export type Severity = (typeof SEVERITIES)[number];
 /** One delivery whose execution started (a row of `dispatch_execution_starts`). */
 export interface ExecutionStartRow {
     dispatchId: number;
+    /** Current status of the delivery (for the tables; the cohort never depends on it). */
+    status: string;
+    /** Its delivery window was changed at least once. */
+    rescheduled: boolean;
 }
 
 /** One valid incident (a row of `dispatch_execution_incidents`). */

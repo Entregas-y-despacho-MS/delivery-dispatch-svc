@@ -9,7 +9,7 @@ import type { ComplaintCaseRow } from '../domain/case-quality.js';
  * A reschedule changed the window only if it set a new one and it is not the one it had: a route reassignment has no new window
  * (`new_window_start` NULL), whatever it kept in `previous_window_*`, and a row that repeats the same window did not move anything.
  */
-const WINDOW_CHANGED_SQL = `(r.new_window_start IS NOT NULL
+export const WINDOW_CHANGED_SQL = `(r.new_window_start IS NOT NULL
         AND (r.new_window_start IS DISTINCT FROM r.previous_window_start OR r.new_window_end IS DISTINCT FROM r.previous_window_end))`;
 
 /**

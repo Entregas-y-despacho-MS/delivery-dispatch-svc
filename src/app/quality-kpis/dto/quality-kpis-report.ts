@@ -1,5 +1,6 @@
-import type { AttemptQuality, RescheduleQuality } from '../domain/attempt-quality.js';
+import type { ExecutionIncidentSummary } from '../../execution-incidents/domain/execution-incident-rate.js';
 import type { OpenCases } from '../domain/case-quality.js';
+import type { RescheduleQuality } from '../domain/reschedule-quality.js';
 import type { QualityKpi } from '../domain/kpi.js';
 import type { Page, QualityCaseItem, QualityDispatchItem, TableOrder } from '../domain/quality-tables.js';
 
@@ -18,7 +19,7 @@ export interface QualityKpisFilters {
      * in «Sin datos»; `delivered` leaves incidents and reschedules measuring only the dispatches that ended well.
      */
     status?: string;
-    /** «Motivo»: only incidents with this reason count in the numerator of the incident rate. */
+    /** «Motivo»: only incidents registered with this reason count in the numerator of the incident rate; the denominator stays the deliveries that started. */
     incidentReasonId?: number;
     /** Reason code of the CRM complaint (exact, case-insensitive): only those cases count in the complaint indicators. Delivered dispatches stay the denominator. */
     reasonCode?: string;
@@ -50,11 +51,10 @@ export interface QualityKpisReport {
     };
     /** The counts behind the rates that are shown apart and never enter a numerator or denominator. */
     details: {
-        attempts: AttemptQuality;
+        /** Behind the incident rate (ST-385.2): unique deliveries and valid events, apart, with the causal breakdown. */
+        executionIncidents: ExecutionIncidentSummary & { withoutStartEventCount: number };
         reschedules: RescheduleQuality & { eligibleDispatchCount: number };
         complaints: { caseCount: number; dispatchesWithCaseCount: number; deliveredDispatchCount: number; decidedWithoutTimestampsCount: number; open: OpenCases };
-        /** First moment attempts can be rebuilt from, and whether the whole range is after it. */
-        attemptCoverage: { from: string | null; complete: boolean };
     };
     /** The cases and the dispatches, apart, with the same filters as the indicators. No personal data and no evidence URL. */
     tables: { cases: Page<QualityCaseItem>; dispatches: Page<QualityDispatchItem> };

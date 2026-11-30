@@ -23,7 +23,7 @@ const range = (column: string, from: string, to: string) =>
  * counter; the others have no extra alert yet (their rule still stores the threshold, nothing evaluates it) until their event is
  * defined. A counter that is missing is not an error.
  *
- * - `execution_incident_rate`: incidents reported by the driver (`dispatch_incidents`), by the zone of the dispatch.
+ * - `execution_incident_rate`: valid incidents of a delivery in execution (`dispatch_incident_facts`, ST-385.1/385.2), by the zone of the dispatch.
  * - `vehicle_breakdown_rate`: mechanical breakdowns not voided (`vehicle_failure_events`), by the zone of the route. Accidents and
  *   routine maintenance are not failures.
  * - `pickup_appointment_compliance`: appointments that were collected late or failed (the same classification as the report of
@@ -50,11 +50,16 @@ export class KpiEventCounters {
     }
 
     private async countIncidents(window: KpiAlertWindow, zoneId: number | null): Promise<number> {
+        // ST-385.2: the events of this indicator are the valid incidents of a delivery in execution (`dispatch_incident_facts`, ST-385.1), the same
+        // ones its rate counts: an incident recorded outside execution is not an event of the indicator. The table arrives with migration 043:
+        // until it exists there is nothing to count, not an error each run.
+        const [exists]: { present: boolean }[] = await this.dataSource.query(`SELECT to_regclass('dispatch_incident_facts') IS NOT NULL AS present`);
+        if (!exists?.present) return 0;
         const [row]: { total: number }[] = await this.dataSource.query(
             `SELECT COUNT(*)::int AS total
-               FROM dispatch_incidents i
-               JOIN dispatches d ON d.dispatch_id = i.dispatch_id
-              WHERE ${range('i.created_at', '$1', '$2')} AND ($3::int IS NULL OR d.delivery_zone_id = $3::int)`,
+               FROM dispatch_incident_facts f
+               JOIN dispatches d ON d.dispatch_id = f.dispatch_id
+              WHERE ${range('f.occurred_at', '$1', '$2')} AND ($3::int IS NULL OR d.delivery_zone_id = $3::int)`,
             [window.from, window.to, zoneId],
         );
         return row?.total ?? 0;

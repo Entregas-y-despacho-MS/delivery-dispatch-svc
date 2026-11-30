@@ -12,6 +12,6 @@ import { ExecutionIncidentsService } from './services/execution-incidents.servic
     imports: [KpiRulesModule],
     controllers: [ExecutionIncidentsController],
     providers: [ExecutionIncidentsRepository, ExecutionIncidentsService],
-    exports: [ExecutionIncidentsService],
+    exports: [ExecutionIncidentsService, ExecutionIncidentsRepository],
 })
 export class ExecutionIncidentsModule {}

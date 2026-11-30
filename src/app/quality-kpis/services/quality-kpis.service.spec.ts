@@ -1,6 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { AttemptEvent } from '../../delivery-promise/domain/first-attempt.js';
-import type { DispatchAttemptSource } from '../../delivery-promise/repositories/attempts.repository.js';
+import type { ExecutionIncidentRow, ExecutionStartRow } from '../../execution-incidents/domain/execution-incident-rate.js';
 import type { ComplaintCaseRow } from '../domain/case-quality.js';
 import { KpiUnavailableReason } from '../domain/kpi.js';
 import type { PromiseCohortRow } from '../repositories/quality.repository.js';
@@ -8,10 +7,11 @@ import { QualityKpisService } from './quality-kpis.service.js';
 
 let nextId = 1;
 const at = (minutes: number) => new Date(Date.UTC(2026, 10, 10, 12, minutes));
-const event = (status: string, minutes: number, overrides: Partial<AttemptEvent> = {}): AttemptEvent =>
-    ({ eventId: nextId++, clientEventId: null, occurredAt: at(minutes), previousStatus: null, status, countsAsAttempt: false, ...overrides });
-const incident = (minutes: number, id: string) => event('incident', minutes, { clientEventId: id, countsAsAttempt: true });
-const source = (dispatchId: number, events: AttemptEvent[]): DispatchAttemptSource => ({ dispatchId, status: 'delivered', windowStart: null, windowEnd: null, events });
+const start = (dispatchId: number, overrides: Partial<ExecutionStartRow> = {}): ExecutionStartRow => ({ dispatchId, status: 'delivered', rescheduled: false, ...overrides });
+const incident = (dispatchId: number, overrides: Partial<ExecutionIncidentRow> = {}): ExecutionIncidentRow => {
+    const id = nextId++;
+    return { dispatchIncidentId: `i-${id}`, dispatchId, occurredAt: at(id), executionStartedAt: at(0), reasonCode: 'INC-X', causalClass: 'customer', confirmedByVehicleFailure: false, severity: 'low', countsAsAttempt: true, reconstructed: false, ...overrides };
+};
 const cohort = (dispatchId: number, windowChanged: boolean | null = null, cancelled = false): PromiseCohortRow => ({ dispatchId, cancelled, windowChanged });
 const caseRow = (caseId: number, dispatchId: number, overrides: Partial<ComplaintCaseRow> = {}): ComplaintCaseRow =>
     ({ caseId, dispatchId, reasonCode: 'DAMAGED', investigationStatus: 'received', openedAt: new Date('2026-11-20T10:00:00Z'), investigationStartedAt: null, decidedAt: null, ...overrides });
@@ -22,46 +22,45 @@ const FILTERS = { from: '2026-11-01', to: '2026-11-30' };
 interface Fixture {
     cohortRows?: PromiseCohortRow[];
     delivered?: { dispatchId: number; rescheduled: boolean }[];
-    sources?: DispatchAttemptSource[];
-    coverageComplete?: boolean;
+    starts?: ExecutionStartRow[];
+    incidents?: ExecutionIncidentRow[];
+    withoutStart?: number;
     cases?: ComplaintCaseRow[];
     scores?: number[];
-    incidentIds?: Set<string>;
 }
 
 function build(fixture: Fixture = {}) {
-    const attempts = {
-        listSources: vi.fn().mockResolvedValue(fixture.sources ?? []),
-        findCoverage: vi.fn().mockResolvedValue({ from: new Date('2026-10-01T00:00:00Z'), complete: fixture.coverageComplete ?? true }),
+    const executions = {
+        listStarts: vi.fn().mockResolvedValue(fixture.starts ?? []),
+        listIncidents: vi.fn().mockResolvedValue(fixture.incidents ?? []),
+        countWithoutStartEvent: vi.fn().mockResolvedValue(fixture.withoutStart ?? 0),
     };
     const quality = {
         listPromiseCohort: vi.fn().mockResolvedValue(fixture.cohortRows ?? []),
         listDeliveredCohort: vi.fn().mockResolvedValue(fixture.delivered ?? []),
         listComplaintCases: vi.fn().mockResolvedValue(fixture.cases ?? []),
         listRatingScores: vi.fn().mockResolvedValue(fixture.scores ?? []),
-        listIncidentIdsByReason: vi.fn().mockResolvedValue(fixture.incidentIds ?? new Set<string>()),
     };
-    return { service: new QualityKpisService(attempts as any, quality as any), attempts, quality };
+    return { service: new QualityKpisService(executions as any, quality as any), executions, quality };
 }
 
 describe('QualityKpisService.getQualityKpis', () => {
     // 4 delivery dispatches in the promise cohort; d1 rescheduled twice (window) + once (route only); d2 rescheduled once; d4 cancelled.
     const referenceCohort = [cohort(1, true), cohort(1, true), cohort(1, false), cohort(2, true), cohort(3), cohort(4, true, true)];
-    const referenceSources = [
-        source(1, [event('in_transit', 0), incident(5, 'i-1'), incident(6, 'i-2'), event('in_transit', 60), event('delivered', 70)]),
-        source(2, [event('in_transit', 0), event('delivered', 10)]),
-        source(3, [event('in_transit', 0), event('not_delivered', 10), incident(11, 'i-3')]),
-    ];
+    // 3 deliveries started: d1 has two incidents, d2 none, d3 one.
+    const referenceStarts = [start(1, { rescheduled: true }), start(2), start(3, { status: 'not_delivered' })];
+    const referenceIncidents = [incident(1), incident(1), incident(3)];
 
-    it('recomputes the reference case by hand: 4 attempts, 2 with incident (50); 2 of 3 eligible rescheduled (66.7); 2 cases over 10 delivered (20)', () => {
+    it('recomputes the reference case by hand: 3 deliveries started, 2 with incident (66.7) and 3 events apart; 2 of 3 eligible rescheduled (66.7); 2 cases over 10 delivered (20)', () => {
         const { service } = build({
-            cohortRows: referenceCohort, sources: referenceSources,
+            cohortRows: referenceCohort, starts: referenceStarts, incidents: referenceIncidents,
             delivered: Array.from({ length: 10 }, (_, i) => ({ dispatchId: 100 + i, rescheduled: false })),
             cases: [caseRow(1, 100), caseRow(2, 101)], scores: [5, 4, 3],
         });
         return service.getQualityKpis(FILTERS, { ratingsAuthorized: true, now: NOW }).then((report) => {
             const { incidentRate, rescheduleRate, complaintRate, ratingAverage } = report.kpis;
-            expect([incidentRate.numerator, incidentRate.denominator, incidentRate.value]).toEqual([2, 4, 50]);
+            expect([incidentRate.numerator, incidentRate.denominator, incidentRate.value]).toEqual([2, 3, 66.7]);
+            expect(report.details.executionIncidents).toMatchObject({ startedDispatchCount: 3, affectedDispatchCount: 2, eventCount: 3, withoutStartEventCount: 0 });
             expect([rescheduleRate.numerator, rescheduleRate.denominator, rescheduleRate.value]).toEqual([2, 3, 66.7]);
             expect(report.details.reschedules).toMatchObject({ rescheduleEventCount: 3, reassignmentOnlyCount: 1, eligibleDispatchCount: 3 });
             expect([complaintRate.numerator, complaintRate.denominator, complaintRate.n, complaintRate.value]).toEqual([2, 10, 10, 20]);
@@ -70,10 +69,12 @@ describe('QualityKpisService.getQualityKpis', () => {
         });
     });
 
-    it('shows N/D with the cause, keeping the counts, when the range starts before the instrumented period', async () => {
-        const { service } = build({ cohortRows: referenceCohort, sources: referenceSources, coverageComplete: false });
-        const report = await service.getQualityKpis(FILTERS, { ratingsAuthorized: false, now: NOW });
-        expect(report.kpis.incidentRate).toMatchObject({ available: false, value: null, reason: KpiUnavailableReason.ATTEMPT_COVERAGE_INCOMPLETE, numerator: 2, denominator: 4 });
+    it('shows N/D with the cause when nothing started: execution_start_not_recorded if deliveries lack their start, else empty_cohort', async () => {
+        const missing = await build({ withoutStart: 2 }).service.getQualityKpis(FILTERS, { ratingsAuthorized: false, now: NOW });
+        expect(missing.kpis.incidentRate).toMatchObject({ available: false, value: null, reason: KpiUnavailableReason.EXECUTION_START_NOT_RECORDED });
+        expect(missing.details.executionIncidents.withoutStartEventCount).toBe(2);
+        const empty = await build().service.getQualityKpis(FILTERS, { ratingsAuthorized: false, now: NOW });
+        expect(empty.kpis.incidentRate).toMatchObject({ available: false, value: null, reason: KpiUnavailableReason.EMPTY_COHORT });
     });
 
     it('omits the rating with its cause when the caller is not authorized, and the response rate is N/D', async () => {
@@ -84,9 +85,10 @@ describe('QualityKpisService.getQualityKpis', () => {
         expect(report.kpis.responseRate).toMatchObject({ available: false, reason: KpiUnavailableReason.RESPONSE_OPPORTUNITY_NOT_RECORDED });
     });
 
-    it('is Sin datos, not 0, with nothing in the period; open cases stay as a count', async () => {
+    it('is Sin datos, not 0, with nothing in the period (the incident rate is N/D, as the story asks); open cases stay as a count', async () => {
         const empty = await build().service.getQualityKpis(FILTERS, { ratingsAuthorized: true, now: NOW });
-        for (const kpi of [empty.kpis.incidentRate, empty.kpis.rescheduleRate, empty.kpis.complaintRate, empty.kpis.investigationTime, empty.kpis.ratingAverage]) {
+        expect(empty.kpis.incidentRate).toMatchObject({ available: false, value: null });
+        for (const kpi of [empty.kpis.rescheduleRate, empty.kpis.complaintRate, empty.kpis.investigationTime, empty.kpis.ratingAverage]) {
             expect(kpi).toMatchObject({ available: true, value: null });
         }
         const open = await build({ delivered: [{ dispatchId: 1, rescheduled: false }], cases: [caseRow(1, 1)] }).service.getQualityKpis(FILTERS, { ratingsAuthorized: true, now: NOW });
@@ -95,12 +97,12 @@ describe('QualityKpisService.getQualityKpis', () => {
     });
 
     it('«reprogramación» filter keeps only the dispatches whose window changed, on every indicator', async () => {
-        const { service, quality } = build({
-            cohortRows: referenceCohort, sources: referenceSources,
+        const { service, quality, executions } = build({
+            cohortRows: referenceCohort, starts: referenceStarts, incidents: referenceIncidents,
             delivered: [{ dispatchId: 1, rescheduled: true }, { dispatchId: 5, rescheduled: false }],
         });
         const report = await service.getQualityKpis({ ...FILTERS, rescheduled: true }, { ratingsAuthorized: true, now: NOW });
-        expect(report.details.attempts.attemptCount).toBe(3); // d1 (2 attempts) and d2 (1); d3 was never rescheduled
+        expect(executions.listStarts).toHaveBeenCalledWith(expect.objectContaining({ rescheduled: true }));
         expect(report.kpis.rescheduleRate).toMatchObject({ numerator: 2, denominator: 2, value: 100 });
         expect(quality.listComplaintCases).toHaveBeenCalledWith([1]);
 
@@ -109,22 +111,22 @@ describe('QualityKpisService.getQualityKpis', () => {
         expect(quality.listComplaintCases).toHaveBeenLastCalledWith([5]);
     });
 
-    it('«motivo» filter narrows the numerator to the incidents with that reason and leaves the denominator', async () => {
-        const { service, quality } = build({ cohortRows: referenceCohort, sources: referenceSources, incidentIds: new Set(['i-3']) });
+    it('«motivo» filter is handed to the incidents query and leaves the denominator: the deliveries that started', async () => {
+        const { service, executions } = build({ cohortRows: referenceCohort, starts: referenceStarts, incidents: [incident(3)] });
         const report = await service.getQualityKpis({ ...FILTERS, incidentReasonId: 7 }, { ratingsAuthorized: true, now: NOW });
-        expect(quality.listIncidentIdsByReason).toHaveBeenCalledWith(7, [1, 2, 3]);
-        expect(report.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 4, value: 25 });
+        expect(executions.listIncidents).toHaveBeenCalledWith(expect.objectContaining({ incidentReasonId: 7 }));
+        expect(report.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 3, value: 33.3 });
         expect(report.filters).toMatchObject({ incidentReasonId: 7, rescheduled: null });
     });
 
-    it('passes the zone and status filters to the sources and the cohorts, never the service level', async () => {
-        const { service, attempts, quality } = build();
+    it('passes the zone and status filters to the executions and the cohorts, never the service level', async () => {
+        const { service, executions, quality } = build();
         await service.getQualityKpis({ ...FILTERS, zoneId: 3, status: 'delivered' }, { ratingsAuthorized: true, now: NOW });
         const expected = { from: '2026-11-01', to: '2026-11-30', zoneId: 3, status: 'delivered' };
-        expect(attempts.listSources).toHaveBeenCalledWith(expected);
+        expect(executions.listStarts).toHaveBeenCalledWith(expect.objectContaining(expected));
+        expect(executions.countWithoutStartEvent).toHaveBeenCalledWith(expect.objectContaining({ zoneId: 3 }));
         expect(quality.listPromiseCohort).toHaveBeenCalledWith(expected);
         expect(quality.listDeliveredCohort).toHaveBeenCalledWith(expected);
-        expect(attempts.findCoverage).toHaveBeenCalledWith('2026-11-01');
     });
 
     it('a cancelled dispatch is not an eligible dispatch, and its reschedules are not counted', async () => {
@@ -146,13 +148,14 @@ describe('QualityKpisService.getQualityKpis', () => {
 
     it('tables: cases and dispatches apart, paginated and ordered by id, with the same filters', async () => {
         const { service } = build({
-            cohortRows: referenceCohort, sources: referenceSources,
+            cohortRows: referenceCohort, starts: referenceStarts, incidents: referenceIncidents,
             delivered: [{ dispatchId: 100, rescheduled: false }], cases: [caseRow(1, 100), caseRow(2, 100)],
         });
         const first = await service.getQualityKpis(FILTERS, { ratingsAuthorized: true, now: NOW, page: 1, limit: 2, order: 'asc' });
         expect(first.tables.dispatches.meta).toEqual({ page: 1, limit: 2, pages: 2, total: 3 });
         expect(first.tables.dispatches.data.map((d) => d.dispatchId)).toEqual([1, 2]);
-        expect(first.tables.dispatches.data[0]).toMatchObject({ attemptCount: 2, attemptsWithIncidentCount: 1, rescheduled: true, reconstructable: true });
+        expect(first.tables.dispatches.data[0]).toEqual({ dispatchId: 1, status: 'delivered', incidentEventCount: 2, withIncident: true, rescheduled: true });
+        expect(first.tables.dispatches.data[1]).toEqual({ dispatchId: 2, status: 'delivered', incidentEventCount: 0, withIncident: false, rescheduled: false });
         expect(first.tables.cases.meta.total).toBe(2);
         const second = await service.getQualityKpis(FILTERS, { ratingsAuthorized: true, now: NOW, page: 2, limit: 2, order: 'desc' });
         expect(second.tables.dispatches.data.map((d) => d.dispatchId)).toEqual([1]);
@@ -174,10 +177,19 @@ describe('QualityKpisService.getQualityKpis', () => {
     });
 
     it('a status other than delivered leaves claims and ratings in «Sin datos» (no delivered dispatch in the cohort)', async () => {
-        const { service, quality } = build({ cohortRows: referenceCohort, sources: referenceSources });
+        const { service, quality } = build({ cohortRows: referenceCohort, starts: referenceStarts, incidents: referenceIncidents });
         const report = await service.getQualityKpis({ ...FILTERS, status: 'incident' }, { ratingsAuthorized: true, now: NOW });
         expect(quality.listDeliveredCohort).toHaveBeenCalledWith(expect.objectContaining({ status: 'incident' }));
         expect(report.kpis.complaintRate).toMatchObject({ available: true, value: null, denominator: 0 });
         expect(report.kpis.ratingAverage).toMatchObject({ available: true, value: null, n: 0 });
+    });
+
+    it('a delivery with three events counts once in the rate and three in the events, and an event repeated by the query counts once', async () => {
+        const repeated = incident(1);
+        const { service } = build({ starts: [start(1), start(2)], incidents: [repeated, { ...repeated }, incident(1), incident(1)] });
+        const report = await service.getQualityKpis(FILTERS, { ratingsAuthorized: false, now: NOW });
+        expect(report.kpis.incidentRate).toMatchObject({ numerator: 1, denominator: 2, value: 50 });
+        expect(report.details.executionIncidents).toMatchObject({ affectedDispatchCount: 1, eventCount: 3 });
+        expect(report.tables.dispatches.data.find((d) => d.dispatchId === 1)).toMatchObject({ incidentEventCount: 3, withIncident: true });
     });
 });

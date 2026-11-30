@@ -16,7 +16,7 @@ function incident(dispatchId: number, overrides: Partial<ExecutionIncidentRow> =
         reconstructed: false, ...overrides,
     };
 }
-const starts = (...ids: number[]) => ids.map((dispatchId) => ({ dispatchId }));
+const starts = (...ids: number[]) => ids.map((dispatchId) => ({ dispatchId, status: 'delivered', rescheduled: false }));
 
 describe('summarizeExecutionIncidents', () => {
     it('a dispatch with three events adds one to the rate and three to the events', () => {

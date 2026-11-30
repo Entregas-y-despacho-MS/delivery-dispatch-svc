@@ -1,4 +1,5 @@
 import { ApiProperty } from '@nestjs/swagger';
+import { ExecutionIncidentsDetailDto } from '../../execution-incidents/dto/execution-incident-summary.dto.js';
 import { KpiUnit } from '../domain/kpi.js';
 
 const COUNT = (description: string) => ({ type: 'integer' as const, minimum: 0, description });
@@ -28,10 +29,10 @@ export class QualityKpiDto {
     @ApiProperty({ type: Boolean, description: 'false when the value cannot be told (N/D); the counts are still shown' })
     available!: boolean;
 
-    @ApiProperty({ type: String, nullable: true, example: 'attempt_coverage_incomplete', description: 'Why the value is N/D: attempt_coverage_incomplete, investigation_timestamp_missing, rating_not_authorized or response_opportunity_not_recorded. null when it is available' })
+    @ApiProperty({ type: String, nullable: true, example: 'empty_cohort', description: 'Why the value is N/D: empty_cohort, execution_start_not_recorded, investigation_timestamp_missing, rating_not_authorized or response_opportunity_not_recorded. null when it is available' })
     reason!: string | null;
 
-    @ApiProperty({ type: String, example: 'promise_window_end', description: 'Date the cohort of this indicator is placed by (`promise_window_end` or `closed_at`)' })
+    @ApiProperty({ type: String, example: 'promise_window_end', description: 'Date the cohort of this indicator is placed by (`execution_started_at`, `promise_window_end` or `closed_at`)' })
     dateBasis!: string;
 }
 
@@ -64,7 +65,7 @@ export class QualityAppliedFiltersDto {
 }
 
 export class QualityKpisDto {
-    @ApiProperty({ type: QualityKpiDto, description: 'Dispatches with an incident per 100 valid attempts; two incidents of the same attempt count once' })
+    @ApiProperty({ type: QualityKpiDto, description: 'Unique deliveries with at least one valid incident during execution over unique deliveries whose execution started in the period (ST-385.2). A delivery with several incidents counts once; the events are in `details.executionIncidents`. N/D with `empty_cohort` or `execution_start_not_recorded`' })
     incidentRate!: QualityKpiDto;
 
     @ApiProperty({ type: QualityKpiDto, description: 'Unique eligible dispatches rescheduled over unique eligible dispatches of the cohort; reschedule events are shown apart' })
@@ -81,26 +82,6 @@ export class QualityKpisDto {
 
     @ApiProperty({ type: QualityKpiDto, description: 'Response rate of the rating. N/D with `response_opportunity_not_recorded` until who was invited to rate is recorded' })
     responseRate!: QualityKpiDto;
-}
-
-export class QualityAttemptsDetailDto {
-    @ApiProperty(COUNT('Valid attempts rebuilt from the status events (the denominator of the incident rate)'))
-    attemptCount!: number;
-
-    @ApiProperty(COUNT('Attempts with at least one incident that consumes an attempt (the numerator)'))
-    attemptsWithIncidentCount!: number;
-
-    @ApiProperty(COUNT('Dispatches with at least one of those attempts'))
-    dispatchesWithIncidentCount!: number;
-
-    @ApiProperty(COUNT('Distinct incident events that consume an attempt, before collapsing them by attempt; never in the rate'))
-    incidentEventCount!: number;
-
-    @ApiProperty(COUNT('Distinct incidents whose reason does not consume an attempt: not an attempt, outside the rate'))
-    incidentsWithoutAttemptCount!: number;
-
-    @ApiProperty(COUNT('Dispatches whose history cannot be turned into attempts; out of both sides of the rate'))
-    notReconstructableCount!: number;
 }
 
 export class QualityReschedulesDetailDto {
@@ -142,26 +123,15 @@ export class QualityComplaintsDetailDto {
     open!: QualityOpenCasesDto;
 }
 
-export class QualityAttemptCoverageDto {
-    @ApiProperty({ type: String, format: 'date-time', nullable: true, description: 'First moment attempts can be rebuilt from; null when nothing is instrumented yet' })
-    from!: string | null;
-
-    @ApiProperty({ type: Boolean, description: 'true when the whole range starts on or after `from`; false makes the incident rate N/D' })
-    complete!: boolean;
-}
-
 export class QualityDetailsDto {
-    @ApiProperty({ type: QualityAttemptsDetailDto, description: 'Counts behind the incident rate' })
-    attempts!: QualityAttemptsDetailDto;
+    @ApiProperty({ type: ExecutionIncidentsDetailDto, description: 'Counts behind the incident rate: unique deliveries and valid events kept apart, with the causal breakdown' })
+    executionIncidents!: ExecutionIncidentsDetailDto;
 
     @ApiProperty({ type: QualityReschedulesDetailDto, description: 'Counts behind the reschedule rate' })
     reschedules!: QualityReschedulesDetailDto;
 
     @ApiProperty({ type: QualityComplaintsDetailDto, description: 'Counts behind the claim indicators' })
     complaints!: QualityComplaintsDetailDto;
-
-    @ApiProperty({ type: QualityAttemptCoverageDto, description: 'Whether the range is inside the instrumented period' })
-    attemptCoverage!: QualityAttemptCoverageDto;
 }
 
 export class QualityPageMetaDto {
@@ -214,20 +184,14 @@ export class QualityDispatchItemDto {
     @ApiProperty({ type: String, description: 'Current status of the dispatch' })
     status!: string;
 
-    @ApiProperty(COUNT('Valid attempts rebuilt for this dispatch; 0 with `reconstructable: false` means «cannot be told», not «no attempt»'))
-    attemptCount!: number;
-
-    @ApiProperty(COUNT('Attempts with at least one incident'))
-    attemptsWithIncidentCount!: number;
-
-    @ApiProperty(COUNT('Distinct incident events that consume an attempt'))
+    @ApiProperty(COUNT('Valid incident events of the delivery; the delivery counts once in the rate however many it has'))
     incidentEventCount!: number;
+
+    @ApiProperty({ type: Boolean, description: 'The delivery has at least one valid incident (it is in the numerator of the incident rate)' })
+    withIncident!: boolean;
 
     @ApiProperty({ type: Boolean, description: 'Its delivery window was changed at least once' })
     rescheduled!: boolean;
-
-    @ApiProperty({ type: Boolean, description: 'false when its history cannot be turned into attempts' })
-    reconstructable!: boolean;
 }
 
 export class QualityCasesPageDto {
@@ -250,7 +214,7 @@ export class QualityTablesDto {
     @ApiProperty({ type: QualityCasesPageDto, description: 'The complaint cases, apart from the dispatches' })
     cases!: QualityCasesPageDto;
 
-    @ApiProperty({ type: QualityDispatchesPageDto, description: 'The dispatches of the cohort, apart from the cases' })
+    @ApiProperty({ type: QualityDispatchesPageDto, description: 'The deliveries that started their execution in the period, apart from the cases' })
     dispatches!: QualityDispatchesPageDto;
 }
 

@@ -2,6 +2,7 @@ import { ApiExtraModels, ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { KpiEvaluationDto } from '../../kpi-rules/dto/kpi-rules-response.dto.js';
 import { QualityKpiDto, QualityPageMetaDto, QualityPeriodDto } from '../../quality-kpis/dto/quality-kpis-response.dto.js';
 import { CAUSAL_CLASSES, SEVERITIES, type CausalClass, type Severity } from '../domain/execution-incident-rate.js';
+import { ExecutionIncidentSummaryDto } from './execution-incident-summary.dto.js';
 
 const COUNT = (description: string) => ({ type: 'integer' as const, minimum: 0, description });
 
@@ -17,56 +18,6 @@ export class ExecutionIncidentsAppliedFiltersDto {
 
     @ApiProperty({ type: Boolean, nullable: true, description: 'Attempt filter applied (`true` only incidents that also consumed an attempt); null when none' })
     countsAsAttempt!: boolean | null;
-}
-
-export class ExecutionIncidentCountDto {
-    @ApiProperty(COUNT('Valid incident events'))
-    eventCount!: number;
-
-    @ApiProperty(COUNT('Unique deliveries with at least one of them'))
-    dispatchCount!: number;
-}
-
-export class ExecutionIncidentCauseCountDto extends ExecutionIncidentCountDto {
-    @ApiProperty({ enum: CAUSAL_CLASSES, description: '`customer`, `dispatch`, `vehicle` (only with a valid mechanical breakdown linked), `product` or `other` (cause not confirmed)' })
-    key!: CausalClass;
-}
-
-export class ExecutionIncidentSeverityCountDto extends ExecutionIncidentCountDto {
-    @ApiProperty({ enum: SEVERITIES, description: 'Severity of the reason when the incident happened' })
-    key!: Severity;
-}
-
-export class ExecutionIncidentSummaryDto {
-    @ApiProperty(COUNT('Unique deliveries that started their execution in the period (the denominator)'))
-    startedDispatchCount!: number;
-
-    @ApiProperty(COUNT('Unique deliveries with at least one valid incident (the numerator of the rate)'))
-    affectedDispatchCount!: number;
-
-    @ApiProperty(COUNT('Valid incident events. A delivery with three events adds 1 to the rate and 3 here; this total is never the numerator'))
-    eventCount!: number;
-
-    @ApiProperty({ type: ExecutionIncidentCauseCountDto, isArray: true, description: 'Events and deliveries by cause, always the five causes in this order: customer, dispatch, vehicle, product, other. A delivery whose incidents have different causes is in each one, so the delivery counts can add up to more than `affectedDispatchCount`, which is the only total to use for the rate' })
-    byCause!: ExecutionIncidentCauseCountDto[];
-
-    @ApiProperty({ type: ExecutionIncidentSeverityCountDto, isArray: true, description: 'Events and deliveries by severity (`low`, `high`); the same delivery can be in both' })
-    bySeverity!: ExecutionIncidentSeverityCountDto[];
-
-    @ApiProperty({ type: ExecutionIncidentCountDto, description: 'Incidents whose reason also consumed a delivery attempt (a failed attempt)' })
-    countingAsAttempt!: ExecutionIncidentCountDto;
-
-    @ApiProperty({ type: ExecutionIncidentCountDto, description: 'Incidents whose reason did not consume an attempt: an incident is not always a failed attempt' })
-    notCountingAsAttempt!: ExecutionIncidentCountDto;
-
-    @ApiProperty(COUNT('Events rebuilt from the history with the catalog of the day of the migration, already included in the rate'))
-    reconstructedEventCount!: number;
-
-    @ApiProperty(COUNT('Events whose cause is `vehicle` because a valid mechanical breakdown is linked. The breakdown confirms the cause; it adds no event'))
-    confirmedByVehicleFailureEventCount!: number;
-
-    @ApiProperty(COUNT('Events whose cause is not confirmed (`other`)'))
-    unattributedEventCount!: number;
 }
 
 export class ExecutionIncidentItemDto {

@@ -16,13 +16,21 @@ describe('KpiEventCounters', () => {
         for (const code of ['delivery_promise_compliance', 'route_cutoff_coverage', 'driver_attributable_delay_rate', 'rma_receipt_median_days', 'nope']) expect(counters.for(code)).toBeNull();
     });
 
-    it('counts incidents of the window and the zone with Bolivia days', async () => {
-        const { dataSource, counters } = build([[{ total: 4 }]]);
+    it('counts the valid incidents of the window and the zone with Bolivia days (the facts of execution, not every incident)', async () => {
+        const { dataSource, counters } = build([[{ present: true }], [{ total: 4 }]]);
         await expect(counters.for('execution_incident_rate')!.count(WINDOW, 8)).resolves.toBe(4);
-        const [sql, params] = dataSource.query.mock.calls[0]!;
-        expect(sql).toContain('dispatch_incidents');
+        const [sql, params] = dataSource.query.mock.calls[1]!;
+        expect(sql).toContain('dispatch_incident_facts');
+        expect(sql).not.toContain('FROM dispatch_incidents');
+        expect(sql).toContain('f.occurred_at');
         expect(sql).toContain('America/La_Paz');
         expect(params).toEqual(['2026-11-24', '2026-11-30', 8]);
+    });
+
+    it('counts zero, without querying the events, while the table of incident facts does not exist yet', async () => {
+        const { dataSource, counters } = build([[{ present: false }]]);
+        await expect(counters.for('execution_incident_rate')!.count(WINDOW, null)).resolves.toBe(0);
+        expect(dataSource.query).toHaveBeenCalledTimes(1);
     });
 
     it('counts only mechanical breakdowns that were not voided', async () => {

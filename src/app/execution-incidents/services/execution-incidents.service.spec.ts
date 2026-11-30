@@ -14,7 +14,7 @@ function incident(dispatchId: number, overrides: Partial<ExecutionIncidentRow> =
 
 function build(parts: { starts?: number[]; incidents?: ExecutionIncidentRow[]; withoutStart?: number } = {}) {
     const repository = {
-        listStarts: vi.fn().mockResolvedValue((parts.starts ?? []).map((dispatchId) => ({ dispatchId }))),
+        listStarts: vi.fn().mockResolvedValue((parts.starts ?? []).map((dispatchId) => ({ dispatchId, status: 'delivered', rescheduled: false }))),
         listIncidents: vi.fn().mockResolvedValue(parts.incidents ?? []),
         countWithoutStartEvent: vi.fn().mockResolvedValue(parts.withoutStart ?? 0),
     };
