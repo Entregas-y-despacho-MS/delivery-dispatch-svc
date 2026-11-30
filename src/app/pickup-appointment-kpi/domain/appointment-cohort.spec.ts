@@ -60,6 +60,10 @@ describe('classifyPickupAppointment', () => {
         expect(classifyPickupAppointment(facts({ status: 'cancelled', cancelledAt }), NOW)).toBe(C.CANCELLED_AFTER_EXPIRY);
     });
 
+    it('a cancelled pickup with no cancellation moment is still a cancellation after the deadline, not a pending one', () => {
+        expect(classifyPickupAppointment(facts({ status: 'cancelled' }), NOW)).toBe(C.CANCELLED_AFTER_EXPIRY);
+    });
+
     it('says the timing is unknown when the status says collected but the custody moment is missing', () => {
         expect(classifyPickupAppointment(facts({ status: 'delivered' }), NOW)).toBe(C.UNKNOWN_TIMING);
     });

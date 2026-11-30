@@ -60,7 +60,8 @@ export function classifyPickupAppointment(facts: PickupAppointmentFacts, now: Da
     }
     if (COLLECTED_STATUSES.includes(facts.status)) return PickupAppointmentCategory.UNKNOWN_TIMING;
     if (FAILED_STATUSES.includes(facts.status)) return PickupAppointmentCategory.FAILED;
-    if (facts.cancelledAt !== null) return PickupAppointmentCategory.CANCELLED_AFTER_EXPIRY;
+    // A cancelled pickup is a cancellation after the deadline even if no event carries its moment (the view already excluded the early ones).
+    if (facts.cancelledAt !== null || facts.status === 'cancelled') return PickupAppointmentCategory.CANCELLED_AFTER_EXPIRY;
     return PickupAppointmentCategory.PENDING_OVERDUE;
 }
 

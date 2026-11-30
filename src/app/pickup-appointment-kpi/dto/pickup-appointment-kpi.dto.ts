@@ -116,7 +116,7 @@ export class PickupAppointmentKpiDto {
     @ApiProperty({ type: String, format: 'date-time', description: 'Moment the figure was computed. An appointment is expired when the end of its window is strictly before it' })
     asOf!: string;
 
-    @ApiProperty({ type: 'number', format: 'double', nullable: true, description: 'Percentage of eligible appointments collected inside the accepted window, one decimal; null is N/D, never 0 (see `unavailableReason`)' })
+    @ApiProperty({ type: 'number', format: 'double', nullable: true, description: 'Percentage of eligible appointments collected inside the accepted window, one decimal, and 100 only when every eligible appointment was on time (99.9 otherwise); null is N/D, never 0 (see `unavailableReason`)' })
     value!: number | null;
 
     @ApiProperty({ type: 'integer', description: 'Appointments collected inside the accepted window: the numerator' })

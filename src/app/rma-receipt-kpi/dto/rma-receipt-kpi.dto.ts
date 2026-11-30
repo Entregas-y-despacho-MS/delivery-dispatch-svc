@@ -135,7 +135,7 @@ export class RmaReceiptKpiDto {
     @ApiProperty({ type: 'integer', nullable: true, description: 'Version of the rule that produced the status; null with no rule or no evaluation' })
     ruleVersionId!: number | null;
 
-    @ApiProperty({ type: RmaReceiptItemDto, isArray: true, description: 'Page of the detail: failed, open and cancelled first (oldest first), then received ones and the cases that cannot be measured' })
+    @ApiProperty({ type: RmaReceiptItemDto, isArray: true, description: 'Page of the detail, by category: failed, open, cancelled, received without approval, inconsistent dates and received last; inside each category the one with the most days first' })
     data!: RmaReceiptItemDto[];
 
     @ApiProperty({ type: RmaReceiptPageMetaDto, description: 'Paging of the detail' })
