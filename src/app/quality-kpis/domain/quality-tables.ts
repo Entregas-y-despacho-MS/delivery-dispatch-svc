@@ -25,17 +25,17 @@ export interface QualityCaseItem {
     ageMinutes: number | null;
 }
 
+/** A delivery that started its execution in the period (ST-385.2), with the valid incident events it had. */
 export interface QualityDispatchItem {
     dispatchId: number;
     /** Current status of the dispatch. */
     status: string;
-    /** Valid attempts rebuilt for this dispatch; 0 with `reconstructable: false` means «cannot be told», not «no attempt». */
-    attemptCount: number;
-    attemptsWithIncidentCount: number;
+    /** Valid incident events of the delivery; the delivery counts once in the rate however many it has. */
     incidentEventCount: number;
+    /** It has at least one valid incident (it is in the numerator of the rate). */
+    withIncident: boolean;
     /** Its window was changed at least once. */
     rescheduled: boolean;
-    reconstructable: boolean;
 }
 
 const MS_PER_MINUTE = 60_000;

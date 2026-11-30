@@ -20,7 +20,7 @@ const trim = ({ value }: { value: unknown }) => (typeof value === 'string' ? val
  */
 export class QualityKpisParamsDto extends PaginationParamsDto {
     // No `example` on the query parameters of this class: Swagger UI would send it on "Try it out" (guarded by test/swagger.e2e-spec.ts). `page` and `limit` keep the ones of `PaginationParamsDto`.
-    @ApiProperty({ type: String, format: 'date', description: 'First day of the range, in YYYY-MM-DD (e.g. 2026-11-01), inclusive. Bolivia days (America/La_Paz). Incidents and reschedules are placed by the end of the promise window; claims and ratings by the closing of the delivery' })
+    @ApiProperty({ type: String, format: 'date', description: 'First day of the range, in YYYY-MM-DD (e.g. 2026-11-01), inclusive. Bolivia days (America/La_Paz). Incidents are placed by the first time each delivery went in transit, reschedules by the end of the promise window; claims and ratings by the closing of the delivery' })
     @IsDateString({ strict: true }, { message: DATE_MESSAGE('from') })
     @Matches(/^\d{4}-\d{2}-\d{2}$/, { message: DATE_MESSAGE('from') })
     from!: string;
@@ -43,7 +43,7 @@ export class QualityKpisParamsDto extends PaginationParamsDto {
     @Max(INT4_MAX, { message: `The 'zoneId' parameter must be <= ${INT4_MAX}.` })
     zoneId?: number;
 
-    @ApiPropertyOptional({ type: 'integer', minimum: 1, description: 'Incident reason (ID of the catalog): only the incidents with this reason count in the numerator of the incident rate; the denominator stays the valid attempts' })
+    @ApiPropertyOptional({ type: 'integer', minimum: 1, description: 'Incident reason (ID of the catalog): only the incidents registered with this reason count in the numerator of the incident rate; the denominator stays the deliveries that started their execution in the range' })
     @IsOptional()
     @Type(() => Number)
     @IsInt({ message: "The 'incidentReasonId' parameter must be an integer." })
