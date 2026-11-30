@@ -3,7 +3,7 @@ import { KpiEventCounters } from './kpi-event-counters.service.js';
 
 const WINDOW = { from: '2026-11-24', to: '2026-11-30' };
 
-function build(queries: unknown[][] = [], pickups: { getCompliance: ReturnType<typeof vi.fn> } = { getCompliance: vi.fn() }) {
+function build(queries: unknown[][] = [], pickups: { findAppointments: ReturnType<typeof vi.fn> } = { findAppointments: vi.fn() }) {
     const dataSource = { query: vi.fn() };
     for (const answer of queries) dataSource.query.mockResolvedValueOnce(answer);
     return { dataSource, pickups, counters: new KpiEventCounters(dataSource as never, pickups as never) };
@@ -39,12 +39,24 @@ describe('KpiEventCounters', () => {
         expect(dataSource.query).toHaveBeenCalledTimes(1);
     });
 
-    it('counts late and failed appointments with the classification of the compliance report, and has no zone', async () => {
-        const pickups = { getCompliance: vi.fn().mockResolvedValue({ counts: { late: 3, failed: 2, onTime: 40 } }) };
+    it('counts the breaches of the pickup indicator with the new classification, and has no zone', async () => {
+        const end = new Date('2026-11-20T18:00:00Z');
+        const base = { status: 'scheduled', windowStart: end, windowEnd: end, pickedUpAt: null, cancelledAt: null, excludedByCancellation: false };
+        const rows = [
+            { ...base, dispatchId: 1, status: 'delivered', pickedUpAt: new Date('2026-11-20T17:00:00Z') },
+            { ...base, dispatchId: 2, status: 'delivered', pickedUpAt: new Date('2026-11-20T19:00:00Z') },
+            { ...base, dispatchId: 3, status: 'incident' },
+            { ...base, dispatchId: 4 },
+            { ...base, dispatchId: 5, status: 'cancelled', cancelledAt: new Date('2026-11-22T10:00:00Z') },
+            { ...base, dispatchId: 6, status: 'cancelled', cancelledAt: end, excludedByCancellation: true },
+            { ...base, dispatchId: 7, windowEnd: new Date('2999-01-01T00:00:00Z') },
+        ];
+        const pickups = { findAppointments: vi.fn().mockResolvedValue(rows) };
         const { counters } = build([], pickups);
         const counter = counters.for('pickup_appointment_compliance')!;
         expect(counter.supportsZone).toBe(false);
-        await expect(counter.count(WINDOW, null)).resolves.toBe(5);
-        expect(pickups.getCompliance).toHaveBeenCalledWith({ from: '2026-11-24', to: '2026-11-30' });
+        // late (2) + failed (3) + pending overdue (4) + cancelled after expiry (5); on time, excluded and future are not events.
+        await expect(counter.count(WINDOW, null)).resolves.toBe(4);
+        expect(pickups.findAppointments).toHaveBeenCalledWith({ from: '2026-11-24', to: '2026-11-30' });
     });
 });
