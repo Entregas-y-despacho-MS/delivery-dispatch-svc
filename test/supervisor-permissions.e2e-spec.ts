@@ -58,6 +58,11 @@ const ALLOWED_LISTS: Route[] = [
     { method: 'get', path: '/route-batches/cotejo-exclusions' },
     // ST-81.2: la lista de órdenes de recojo es de lectura para el Supervisor.
     { method: 'get', path: '/pickup-orders' },
+    // ST-383.2: el OTD, su tendencia, su desglose y el detalle de casos (Supervisor y Coordinador leen).
+    { method: 'get', path: '/reports/otd?from=2026-11-01&to=2026-11-30' },
+    { method: 'get', path: '/reports/otd/trend?from=2026-11-01&to=2026-11-30' },
+    { method: 'get', path: '/reports/otd/breakdown?from=2026-11-01&to=2026-11-30&by=zone' },
+    { method: 'get', path: '/reports/otd/cases?from=2026-11-01&to=2026-11-30' },
 ];
 
 /** Lecturas por id y escrituras permitidas: el guard las deja pasar (ni 401 ni 403). */
@@ -110,8 +115,7 @@ const COORDINATOR_ONLY: Route[] = [
     { method: 'post', path: `/dispatches/${NO_ID}/cotejo-resolved`, body: {} },
     // ST-54.2: el reporte de cumplimiento (SLA) es solo del Coordinador.
     { method: 'get', path: '/reports/sla' },
-    // ST-301.1: el OTD por cohorte de promesa y el volumen del backlog son solo del Coordinador.
-    { method: 'get', path: '/reports/otd' },
+    // ST-301.1: el volumen del backlog es solo del Coordinador (el OTD, desde ST-383.2, también lo lee el Supervisor).
     { method: 'get', path: '/reports/otd/backlog' },
     // ST-305.1: el cumplimiento y las excepciones de citas a proveedor son solo del Coordinador.
     { method: 'get', path: '/reports/supplier-pickups' },
