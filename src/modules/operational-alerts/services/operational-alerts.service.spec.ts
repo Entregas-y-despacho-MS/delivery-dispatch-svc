@@ -44,8 +44,18 @@ describe('OperationalAlertsService.raise', () => {
 
         expect(dataSource.query.mock.calls[0]?.[0]).toContain('COALESCE(kpi_id, -1) = COALESCE($6, -1)');
         expect(dataSource.query.mock.calls[0]?.[1]?.[5]).toBe(6);
-        expect(dataSource.query.mock.calls[1]?.[0]).toContain('COALESCE(driver_id, -1), COALESCE(kpi_id, -1))');
+        expect(dataSource.query.mock.calls[1]?.[0]).toContain('COALESCE(driver_id, -1), COALESCE(kpi_id, -1),');
+        expect(dataSource.query.mock.calls[1]?.[0]).toContain("COALESCE(CASE WHEN kind = 'kpi_event_count' THEN vehicle_id END, -1))");
         expect(dataSource.query.mock.calls[1]?.[1]).toEqual(['kpi_event_count', 'warning', 3, null, null, null, JSON.stringify({ eventCount: 4 }), 6]);
+    });
+
+    it('keeps the vehicle out of the subject of every other kind', async () => {
+        const { service, dataSource } = build();
+        dataSource.query.mockResolvedValueOnce([]).mockResolvedValueOnce([]);
+
+        await service.raise({ kind: OperationalAlertKindEnum.GPS_STALE, severity: OperationalAlertSeverityEnum.WARNING, driverId: 7, vehicleId: 4, detail: {} });
+
+        expect(dataSource.query.mock.calls[0]?.[1]?.[6]).toBeNull();
     });
 
     it('does nothing when a conflict means the subject already has this kind open (no duplicate, no re-notify)', async () => {

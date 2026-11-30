@@ -21,6 +21,9 @@ export interface KpiEventAlertsRun {
  * supervisors the same way the others do. It counts events: the status and the value of the indicator are not read here and the count
  * is never shown as the indicator.
  *
+ * An indicator that counts by subject (the vehicle breakdowns, one alert per plate) raises one alert for each subject that reaches
+ * the threshold, from the global rule.
+ *
  * Scope: the global rule counts every zone together (alert without zone); the exception of a zone counts that zone only. The one of a
  * zone is skipped for an indicator whose events have no zone. An indicator without a counter (its event is not defined yet) is skipped.
  */
@@ -44,6 +47,26 @@ export class KpiEventAlertsService {
             const windowDays = rule.alertWindowDays!;
             const window = alertWindow(today, windowDays);
             try {
+                if (counter.countBySubject) {
+                    const subjects = await counter.countBySubject(window);
+                    run.evaluated += 1;
+                    for (const subject of subjects.filter(({ total }) => reachesThreshold(total, threshold))) {
+                        run.reached += 1;
+                        await this.alerts.raise({
+                            kind: OperationalAlertKindEnum.KPI_EVENT_COUNT,
+                            severity: OperationalAlertSeverityEnum.WARNING,
+                            zoneId: null,
+                            vehicleId: subject.vehicleId,
+                            kpiId,
+                            detail: {
+                                ...buildAlertDetail({ kpiCode: code, ruleVersionId: rule.ruleVersionId, eventCount: subject.total, threshold, windowDays, scope: 'global', window }),
+                                vehicleId: subject.vehicleId,
+                                plate: subject.plate,
+                            },
+                        });
+                    }
+                    continue;
+                }
                 const eventCount = await counter.count(window, rule.deliveryZoneId);
                 run.evaluated += 1;
                 if (!reachesThreshold(eventCount, threshold)) continue;

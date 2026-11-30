@@ -70,22 +70,26 @@ export class OperationalAlertsService {
      * before it leaves `in_transit`), so this check is a no-op for it in practice.
      */
     async raise(params: RaiseAlertParams): Promise<void> {
+        // The vehicle is part of the subject only of the inspection alert per plate; elsewhere it is extra data.
+        const subjectVehicleId = params.kind === OperationalAlertKindEnum.KPI_EVENT_COUNT ? params.vehicleId ?? null : null;
         const [acknowledgedToday]: unknown[] = await this.dataSource.query(
             `SELECT 1 FROM operational_alerts
               WHERE kind = $1 AND COALESCE(zone_id, -1) = COALESCE($2, -1)
                 AND COALESCE(dispatch_id, -1) = COALESCE($3, -1) AND COALESCE(driver_id, -1) = COALESCE($4, -1)
                 AND COALESCE(kpi_id, -1) = COALESCE($6, -1)
+                AND COALESCE(CASE WHEN kind = 'kpi_event_count' THEN vehicle_id END, -1) = COALESCE($7::int, -1)
                 AND status = 'acknowledged'
                 AND acknowledged_at >= ($5::date)::timestamp AT TIME ZONE '${OPERATING_TIME_ZONE}'
               LIMIT 1`,
-            [params.kind, params.zoneId ?? null, params.dispatchId ?? null, params.driverId ?? null, todayInOperatingTimeZone(), params.kpiId ?? null],
+            [params.kind, params.zoneId ?? null, params.dispatchId ?? null, params.driverId ?? null, todayInOperatingTimeZone(), params.kpiId ?? null, subjectVehicleId],
         );
         if (acknowledgedToday) return;
 
         const rows: RaisedRow[] = await this.dataSource.query(
             `INSERT INTO operational_alerts (kind, severity, zone_id, dispatch_id, driver_id, vehicle_id, detail, status, kpi_id)
              VALUES ($1, $2, $3, $4, $5, $6, $7, 'open', $8)
-             ON CONFLICT (kind, COALESCE(zone_id, -1), COALESCE(dispatch_id, -1), COALESCE(driver_id, -1), COALESCE(kpi_id, -1))
+             ON CONFLICT (kind, COALESCE(zone_id, -1), COALESCE(dispatch_id, -1), COALESCE(driver_id, -1), COALESCE(kpi_id, -1),
+                          COALESCE(CASE WHEN kind = 'kpi_event_count' THEN vehicle_id END, -1))
                  WHERE status = 'open'
              DO NOTHING
              RETURNING operational_alert_id`,
