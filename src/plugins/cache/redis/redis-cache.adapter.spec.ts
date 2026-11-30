@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { CacheUnavailableException } from '../exceptions/index.js';
-import { COMMAND_TIMEOUT_MS, RedisCacheAdapter } from './redis-cache.adapter.js';
+import { BREAKER_OPEN_MS, COMMAND_TIMEOUT_MS, RedisCacheAdapter } from './redis-cache.adapter.js';
 import type { RedisCacheConfig } from './redis-cache.config.js';
 
 const fakeClient = vi.hoisted(() => ({
@@ -73,5 +73,103 @@ describe('RedisCacheAdapter command timeout', () => {
 
         await expect(cache.get('k')).rejects.toBeInstanceOf(CacheUnavailableException);
         expect(fakeClient.get).not.toHaveBeenCalled();
+    });
+});
+
+describe('RedisCacheAdapter circuit breaker', () => {
+    let cache: RedisCacheAdapter;
+
+    beforeEach(() => {
+        vi.useFakeTimers();
+        fakeClient.isReady = true;
+        for (const fn of [fakeClient.get, fakeClient.set, fakeClient.del, fakeClient.getDel, fakeClient.eval]) fn.mockReset();
+        cache = new RedisCacheAdapter({ host: 'localhost', port: 6379 } as RedisCacheConfig);
+    });
+
+    afterEach(() => vi.useRealTimers());
+
+    /** One command that never answers: waits its timeout and opens the breaker. */
+    async function trip(): Promise<void> {
+        fakeClient.get.mockImplementationOnce(never);
+        const outcome = expect(cache.get('k')).rejects.toBeInstanceOf(CacheUnavailableException);
+        await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+        await outcome;
+    }
+
+    it('after a timeout, the next commands fail at once without calling Redis, for every kind of command', async () => {
+        await trip();
+        fakeClient.get.mockClear();
+
+        await expect(cache.get('k')).rejects.toBeInstanceOf(CacheUnavailableException);
+        await expect(cache.setWithTtl('k', 'v', 60)).rejects.toBeInstanceOf(CacheUnavailableException);
+        await expect(cache.increment('k', 60)).rejects.toBeInstanceOf(CacheUnavailableException);
+
+        expect(fakeClient.get).not.toHaveBeenCalled();
+        expect(fakeClient.set).not.toHaveBeenCalled();
+        expect(fakeClient.eval).not.toHaveBeenCalled();
+        expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('a request that issues several commands waits for the first timeout only, not one per command', async () => {
+        fakeClient.get.mockImplementation(never);
+        fakeClient.set.mockImplementation(never);
+        const started = Date.now();
+
+        const first = expect(cache.get('a')).rejects.toBeInstanceOf(CacheUnavailableException);
+        await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+        await first;
+        await expect(cache.get('b')).rejects.toBeInstanceOf(CacheUnavailableException);
+        await expect(cache.setWithTtl('c', 'v', 60)).rejects.toBeInstanceOf(CacheUnavailableException);
+
+        expect(Date.now() - started).toBe(COMMAND_TIMEOUT_MS);
+    });
+
+    it('a Redis error that is not a timeout does not open the breaker', async () => {
+        fakeClient.get.mockRejectedValueOnce(new Error('boom'));
+        await expect(cache.get('k')).rejects.toBeInstanceOf(CacheUnavailableException);
+
+        fakeClient.get.mockResolvedValueOnce('value');
+
+        await expect(cache.get('k')).resolves.toBe('value');
+    });
+
+    it('once the open time is over, one command tests Redis, the others still fail at once, and a good answer closes the breaker', async () => {
+        await trip();
+        await vi.advanceTimersByTimeAsync(BREAKER_OPEN_MS);
+        let release!: (value: string) => void;
+        fakeClient.get.mockImplementationOnce(() => new Promise<string>((resolve) => { release = resolve; }));
+
+        const probe = cache.get('probe');
+        await expect(cache.get('other')).rejects.toBeInstanceOf(CacheUnavailableException);
+        release('alive');
+        await expect(probe).resolves.toBe('alive');
+
+        fakeClient.get.mockResolvedValueOnce('again');
+        await expect(cache.get('k')).resolves.toBe('again');
+    });
+
+    it('if the test command times out too, the breaker opens again for the whole time', async () => {
+        await trip();
+        await vi.advanceTimersByTimeAsync(BREAKER_OPEN_MS);
+        fakeClient.get.mockImplementationOnce(never);
+        const probe = expect(cache.get('probe')).rejects.toBeInstanceOf(CacheUnavailableException);
+        await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+        await probe;
+        fakeClient.get.mockClear();
+
+        await expect(cache.get('k')).rejects.toBeInstanceOf(CacheUnavailableException);
+        expect(fakeClient.get).not.toHaveBeenCalled();
+
+        await vi.advanceTimersByTimeAsync(BREAKER_OPEN_MS);
+        fakeClient.get.mockResolvedValueOnce('back');
+        await expect(cache.get('k')).resolves.toBe('back');
+    });
+
+    it('while it is open, the breaker costs no time: a failing command resolves with no pending timers', async () => {
+        await trip();
+
+        await expect(cache.take('k')).rejects.toBeInstanceOf(CacheUnavailableException);
+
+        expect(vi.getTimerCount()).toBe(0);
     });
 });

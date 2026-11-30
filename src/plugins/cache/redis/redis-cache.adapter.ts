@@ -7,10 +7,21 @@ import { RedisCacheConfig } from './redis-cache.config.js';
 /** Longest a single Redis command may take before the cache is treated as unavailable. */
 export const COMMAND_TIMEOUT_MS = 2000;
 
+/**
+ * After a command times out, the cache is treated as unavailable for this long without calling Redis at all. Without it every
+ * command of every request waits its full `COMMAND_TIMEOUT_MS` while Redis does not answer, and a request that reads a few
+ * settings and a cached report waits 2 s for each one (measured with a paused Redis: 8 s for `GET /reports/sla`).
+ */
+export const BREAKER_OPEN_MS = 10_000;
+
 @Injectable()
 export class RedisCacheAdapter extends CacheService implements OnModuleInit, OnModuleDestroy {
     private readonly logger = new Logger(RedisCacheAdapter.name);
     private readonly client: RedisClientType;
+    /** Until this instant (ms epoch) the breaker is open: commands fail at once. 0 = closed. */
+    private openUntil = 0;
+    /** The breaker is half open and one command is already testing Redis: the rest keep failing at once. */
+    private probing = false;
 
     constructor(config: RedisCacheConfig) {
         super();
@@ -94,23 +105,46 @@ export class RedisCacheAdapter extends CacheService implements OnModuleInit, OnM
      * PostgreSQL. The abandoned command is not cancelled: the client still resolves or rejects it later and that is ignored.
      * Caveat: when a timed-out command is a consuming one (`take`, `increment`, `setIfAbsent`), the caller saw a failure but
      * Redis may still apply it later (the code or the attempt is spent). Callers treat that as "ask for a new one".
+     *
+     * Circuit breaker: a TIMEOUT opens it for `BREAKER_OPEN_MS`, during which every command fails at once with the same
+     * exception (so the fallback to PostgreSQL costs nothing instead of 2 s per command). When that time is over, ONE command
+     * is let through to test Redis (the others still fail at once until it answers): if it answers the breaker closes, if it
+     * times out again it reopens. A Redis error that is not a timeout does not open it: the client reconnects by itself and
+     * `isReady` already makes the commands fail at once while it is down.
      */
     private async guard<T>(operation: () => Promise<T>): Promise<T> {
         if (!this.client.isReady) throw new CacheUnavailableException();
+        const isProbe = this.admit();
         let timer: NodeJS.Timeout | undefined;
+        let timedOut = false;
         try {
             const pending = operation();
             pending.catch(() => undefined);
-            return await Promise.race([
+            const result = await Promise.race([
                 pending,
                 new Promise<never>((_, reject) => {
-                    timer = setTimeout(() => reject(new CacheUnavailableException()), COMMAND_TIMEOUT_MS);
+                    timer = setTimeout(() => {
+                        timedOut = true;
+                        reject(new CacheUnavailableException());
+                    }, COMMAND_TIMEOUT_MS);
                 }),
             ]);
+            this.openUntil = 0;
+            return result;
         } catch {
+            if (timedOut) this.openUntil = Date.now() + BREAKER_OPEN_MS;
             throw new CacheUnavailableException();
         } finally {
             clearTimeout(timer);
+            if (isProbe) this.probing = false;
         }
+    }
+
+    /** Lets a command through or throws. Returns true when the command is the one testing Redis after the breaker was open. */
+    private admit(): boolean {
+        if (this.openUntil === 0) return false;
+        if (Date.now() < this.openUntil || this.probing) throw new CacheUnavailableException();
+        this.probing = true;
+        return true;
     }
 }
