@@ -7,7 +7,6 @@ import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import request from 'supertest';
 import { v7 as uuidv7 } from 'uuid';
 import { KpiEventAlertsService } from '../src/app/kpi-rules/services/kpi-event-alerts.service.js';
-import { KpiRulesRepository } from '../src/app/kpi-rules/repositories/kpi-rules.repository.js';
 import { todayInOperatingTimeZone } from '../src/modules/dispatch/dispatches/utils/operating-date.util.js';
 import { AuditE2eHarness, type AuditRoleKey } from './helpers/audit-e2e.harness.js';
 import { withEventPurge } from './helpers/purge-append-only-events.js';
@@ -26,6 +25,7 @@ describe('fallas de flota y retrasos atribuibles (e2e, ST-386.2)', { timeout: 60
     const dispatchIds: number[] = [];
     const extraUsers: string[] = [];
     const drivers: { id: number; name: string; token: string }[] = [];
+    const zoneIds: number[] = [];
     const typeIds: Record<string, number> = {};
     const incidentTypes: Record<string, number> = {};
     let sequence = 0;
@@ -63,11 +63,18 @@ describe('fallas de flota y retrasos atribuibles (e2e, ST-386.2)', { timeout: 60
     }, 60_000);
 
     afterAll(async () => {
-        vi.restoreAllMocks();
         if (h.db?.isInitialized) {
             const vehicleIds = vehicles.map(({ id }) => id);
             await withEventPurge(h.db, { dispatchRefs: [`${tag}%`], routeBatchIds: batchIds }, async (manager) => {
-                await manager.query(`DELETE FROM operational_alerts WHERE vehicle_id = ANY($1::int[])`, [vehicleIds]);
+                // The KPI rules of this suite are real: their alerts (also of plates that are not ours) and then the rules go.
+                const authors = Object.values(h.users).map((user) => user.id);
+                await manager.query(
+                    `DELETE FROM operational_alerts WHERE vehicle_id = ANY($1::int[])
+                        OR (kind = 'kpi_event_count' AND detail->>'ruleVersionId' IN (SELECT kpi_rule_version_id::text FROM kpi_rule_versions WHERE created_by = ANY($2::int[])))`,
+                    [vehicleIds, authors],
+                );
+                await manager.query(`DELETE FROM kpi_rule_versions WHERE created_by = ANY($1::int[])`, [authors]);
+                await manager.query(`DELETE FROM delivery_zones WHERE delivery_zone_id = ANY($1::int[])`, [zoneIds]);
                 await manager.query(`DELETE FROM vehicle_failure_events WHERE vehicle_id = ANY($1::int[])`, [vehicleIds]);
                 await manager.query(`DELETE FROM vehicle_operating_days WHERE vehicle_id = ANY($1::int[])`, [vehicleIds]);
                 await manager.query(`DELETE FROM outbound_messages WHERE payload #>> '{data,salesOrderId}' LIKE $1`, [`${tag}%`]);
@@ -231,12 +238,28 @@ describe('fallas de flota y retrasos atribuibles (e2e, ST-386.2)', { timeout: 60
             }
             const before = await report();
 
-            // The rule is given by hand so that this suite leaves no global KPI rule behind; counting and raising are the real ones.
+            // A real global rule, set through the API. It must not replace the one of somebody else.
             const [{ kpi_id: kpiId }] = await h.db.query(`SELECT kpi_id FROM kpis WHERE code = 'vehicle_breakdown_rate'`);
-            vi.spyOn(h.app.get(KpiRulesRepository), 'findAlertRulesInForce').mockResolvedValue([{
-                kpiId, code: 'vehicle_breakdown_rate',
-                rule: { ruleVersionId: 1, deliveryZoneId: null, alertCountThreshold: 2, alertWindowDays: 7 } as never,
-            }]);
+            expect(await h.db.query(`SELECT 1 FROM kpi_rule_versions WHERE kpi_id = $1 AND valid_to IS NULL`, [kpiId]), 'there is already an open rule of this indicator').toEqual([]);
+            const limits = { targetValue: 50, criticalValue: 150, minSample: 2, evaluationWindowDays: 30, changeReason: tag, validFrom: today };
+            const created = await post('/kpi-rules/vehicle_breakdown_rate/versions', { ...limits, alertCountThreshold: 2, alertWindowDays: 7 }, 'admin');
+            expect(created.status, JSON.stringify(created.body)).toBe(201);
+            const ruleVersionId = created.body.ruleVersionId as number;
+
+            // The events of this indicator have no zone: the API refuses an exception with an extra alert, and one written
+            // straight into the database is never evaluated.
+            const [{ delivery_zone_id: zoneId }] = await h.db.query(
+                `INSERT INTO delivery_zones (code, name, estimated_time_min) VALUES ($1, $2, 30) RETURNING delivery_zone_id`,
+                [`Z${run.slice(-8)}`, `Zona ${tag}`],
+            );
+            zoneIds.push(zoneId);
+            const refused = await post('/kpi-rules/vehicle_breakdown_rate/versions', { ...limits, deliveryZoneId: zoneId, exceptionJustification: tag, alertCountThreshold: 1, alertWindowDays: 7 }, 'admin');
+            expect([refused.status, refused.body.error]).toEqual([400, 'INVALID_KPI_RULE_ALERT']);
+            await h.db.query(
+                `INSERT INTO kpi_rule_versions (kpi_id, delivery_zone_id, created_by, target_value, critical_value, min_sample, evaluation_window_days, alert_count_threshold, alert_window_days, change_reason, exception_justification, valid_from)
+                 VALUES ($1, $2, $3, 50, 150, 2, 30, 1, 7, $4, $4, $5::date)`,
+                [kpiId, zoneId, h.users.admin.id, tag, today],
+            );
             const alerts = async () => await h.db.query(
                 `SELECT operational_alert_id, vehicle_id, status, detail FROM operational_alerts WHERE kind = 'kpi_event_count' AND vehicle_id = ANY($1::int[]) ORDER BY vehicle_id, operational_alert_id`,
                 [vehicles.map(({ id }) => id)],
@@ -245,14 +268,27 @@ describe('fallas de flota y retrasos atribuibles (e2e, ST-386.2)', { timeout: 60
             await h.app.get(KpiEventAlertsService).evaluate();
             const raised = await alerts();
             expect(raised.map((alert: { vehicle_id: number }) => alert.vehicle_id)).toEqual(vehicles.map(({ id }) => id));
-            expect(raised[1].detail).toMatchObject({ plate: vehicles[1]!.plate, eventCount: 2, threshold: 2, windowDays: 7 });
+            expect(raised[1].detail).toMatchObject({ plate: vehicles[1]!.plate, eventCount: 2, threshold: 2, windowDays: 7, ruleVersionId, scope: 'global' });
+            expect(await h.db.query(`SELECT 1 FROM operational_alerts WHERE kind = 'kpi_event_count' AND kpi_id = $1 AND zone_id IS NOT NULL`, [kpiId])).toEqual([]);
 
             const acknowledged = await http().patch(url(`/alerts/${raised[0].operational_alert_id}/acknowledge`)).set({ Authorization: `Bearer ${h.users.supervisor.token}` });
             expect(acknowledged.status, JSON.stringify(acknowledged.body)).toBe(200);
             await h.app.get(KpiEventAlertsService).evaluate();
             expect(await alerts()).toHaveLength(2);
             expect(await report()).toMatchObject({ failures: before.failures, vehicleDays: before.vehicleDays, value: before.value });
-            vi.restoreAllMocks();
+        });
+
+        // 1 — it uses the rule of the previous test (minimum sample: 2 vehicle-days).
+        it('cada placa se califica con su propia muestra: bajo el mínimo es «Sin datos» y sobre él se juzga', async () => {
+            const yesterday = new Date(Date.parse(`${today}T12:00:00Z`) - 86_400_000).toISOString().slice(0, 10);
+            const earlier = await batch(drivers[1]!.id, vehicles[1]!.id, yesterday, 'closed');
+            await h.db.query(
+                `INSERT INTO vehicle_operating_days (vehicle_id, shift_date, route_batch_id, first_started_at) VALUES ($1, $2, $3, $4)`,
+                [vehicles[1]!.id, yesterday, earlier, `${yesterday}T09:00:00-04:00`],
+            );
+            const list = (await get(`/reports/fleet-failures/vehicles?from=${yesterday}&to=${today}&vehicleType=${vehicleType}`)).body;
+            expect(list.data[0]).toMatchObject({ plate: vehicles[0]!.plate, vehicleDays: 1, evaluation: { status: 'no_data', reason: 'sample_below_minimum', sample: 1 } });
+            expect(list.data[1]).toMatchObject({ plate: vehicles[1]!.plate, vehicleDays: 2, value: 100, evaluation: { status: 'warning', reason: null, sample: 2 } });
         });
 
         it('solo coordinador y supervisor; el rango se valida', async () => {
@@ -312,13 +348,15 @@ describe('fallas de flota y retrasos atribuibles (e2e, ST-386.2)', { timeout: 60
             cases.notAccepted = await dispatch('assigned', unaccepted);
             cases.acceptedAfter = await dispatch('assigned', acceptedLate);
             cases.cancelled = await dispatch('cancelled', main);
+            // Written straight as delivered, so nothing stamps its closing time.
+            cases.undated = await dispatch('delivered', main);
             for (const id of Object.values(cases)) await promise(id);
             await h.db.query(`INSERT INTO dispatch_promise_events (dispatch_id, event_type, source, effective_at) VALUES ($1, 'cancelled', 'coordinator_cancellation', $2)`, [cases.cancelled, at('08:00')]);
 
-            await manifest(main, zulema.id, [cases.onTime, cases.late, cases.deliveredLate, cases.moved, cases.heldBack, cases.cotejo, cases.cancelled].map((id) => [id!, 'planned']), at('07:00'));
+            await manifest(main, zulema.id, [cases.onTime, cases.late, cases.deliveredLate, cases.moved, cases.heldBack, cases.cotejo, cases.cancelled, cases.undated].map((id) => [id!, 'planned']), at('07:00'));
             await accept(main, zulema.id, at('07:30'));
             // Before the promise expires one stop moves to another route and another is held back by the load check.
-            await manifest(main, zulema.id, [[cases.onTime!, 'departing'], [cases.late!, 'departing'], [cases.deliveredLate!, 'departing'], [cases.heldBack!, 'excluded'], [cases.cotejo!, 'departing']], at('08:00'), 2, 'revised');
+            await manifest(main, zulema.id, [[cases.onTime!, 'departing'], [cases.late!, 'departing'], [cases.deliveredLate!, 'departing'], [cases.heldBack!, 'excluded'], [cases.cotejo!, 'departing'], [cases.undated!, 'departing']], at('08:00'), 2, 'revised');
             await manifest(other, ana.id, [[cases.moved!, 'departing']], at('08:30'), 1, 'started');
             await accept(other, ana.id, at('07:45'));
             await h.db.query(
@@ -337,6 +375,22 @@ describe('fallas de flota y retrasos atribuibles (e2e, ST-386.2)', { timeout: 60
             expect(new Map(cases_.map((item) => [item.dispatchId, item.driverId]))).toEqual(new Map([
                 [cases.late!, drivers[0]!.id], [cases.deliveredLate!, drivers[0]!.id], [cases.moved!, drivers[1]!.id],
             ]));
+        });
+
+        it('una entrega marcada como entregada sin hora de cierre no se juzga: queda aparte y no admite causa', async () => {
+            const [{ closed_at: closedAt }] = await h.db.query(`SELECT closed_at FROM dispatches WHERE dispatch_id = $1`, [cases.undated]);
+            expect(closedAt).toBeNull();
+            expect(await report()).toMatchObject({ opportunities: 4, late: 3, withoutClosingTime: 1, notExecutable: 4 });
+            const response = await confirm(cases.undated!, 'driver_controllable');
+            expect([response.status, response.body.error]).toEqual([409, 'DELAY_CAUSE_NOT_APPLICABLE']);
+        });
+
+        // 2
+        it('el historial de un despacho que no existe es 404; el de uno sin confirmaciones, una lista vacía', async () => {
+            const missing = await get('/dispatches/2147483000/delay-causes');
+            expect([missing.status, missing.body.error]).toEqual([404, 'DISPATCH_NOT_FOUND']);
+            const empty = await get(`/dispatches/${cases.onTime}/delay-causes`);
+            expect([empty.status, empty.body]).toEqual([200, { data: [] }]);
         });
 
         it('solo la causa confirmada bajo control del repartidor cuenta; cada cambio queda en el historial y auditado', async () => {
