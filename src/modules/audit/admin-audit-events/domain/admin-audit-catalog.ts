@@ -54,7 +54,7 @@ export const ADMIN_AUDIT_CATALOG = {
     'tracking_link.revealed': { entityType: 'dispatch', description: 'Reveal a customer\'s tracking link (the customer\'s credential)', endpoints: ['POST /dispatches/change-requests/:id/tracking-link'] },
 
     // Integration with other systems (ST-299.3)
-    'outbound_message.requeued': { entityType: 'outbound_message', description: 'Requeue an outbound message that gave up publishing, once its cause is fixed', endpoints: ['POST /outbound-messages/:messageId/requeue'] },
+    'outbound_message.requeued': { entityType: 'outbound_message', description: 'Requeue an outbound message that gave up publishing, once its cause is fixed', endpoints: ['POST /outbound-messages/:messageId/requeue', 'POST /outbound-messages/requeue'] },
 
     // The audit trail itself
     'audit.exported':         { entityType: 'audit', description: 'Export the administrative audit trail as CSV or PDF', endpoints: ['GET /audit/admin-events/export'] },

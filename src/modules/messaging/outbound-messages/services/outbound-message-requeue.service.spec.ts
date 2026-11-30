@@ -82,3 +82,64 @@ describe('OutboundMessageRequeueService.requeue', () => {
         await expect(service.requeue(MESSAGE_ID)).resolves.toMatchObject({ lastError: null });
     });
 });
+
+describe('OutboundMessageRequeueService.requeueBatch', () => {
+    const second = '019aa5d0-1002-7c10-8a11-4b2c9d3e5f02';
+
+    function setupBatch(picked: Record<string, unknown>[], remaining = 0) {
+        const manager = {
+            query: vi.fn(async (sql: string) => {
+                if (sql.includes('FOR UPDATE SKIP LOCKED')) return picked;
+                if (sql.trimStart().startsWith('UPDATE outbound_messages')) return [[{ requeued_at: REQUEUED_AT }], picked.length];
+                if (sql.includes('COUNT(*)')) return [{ remaining: String(remaining) }];
+                throw new Error(`unexpected SQL: ${sql}`);
+            }),
+        };
+        const dataSource = { transaction: vi.fn(async (work: (m: unknown) => Promise<unknown>) => await work(manager)) };
+        return { service: new OutboundMessageRequeueService(dataSource as never), manager, dataSource };
+    }
+
+    it('requeues the picked messages in one statement, oldest first, and answers what each one was', async () => {
+        const { service, manager, dataSource } = setupBatch([failedRow(), failedRow({ message_id: second, attempts: 3, last_error: null })], 5);
+
+        const result = await service.requeueBatch({ type: 'dispatch.delivery_complaint.updated', limit: 2 });
+
+        expect(result).toEqual({
+            requeued: 2, remaining: 5, requeuedAt: REQUEUED_AT,
+            messages: [
+                { messageId: MESSAGE_ID, type: 'dispatch.delivery_complaint.updated', previousAttempts: 51, lastError: '5 NOT_FOUND: topic does not exist' },
+                { messageId: second, type: 'dispatch.delivery_complaint.updated', previousAttempts: 3, lastError: null },
+            ],
+        });
+        expect(dataSource.transaction).toHaveBeenCalledTimes(1);
+        const [[selectSql, selectParams]] = manager.query.mock.calls as unknown as [[string, unknown[]]];
+        expect(selectSql).toContain("status = 'failed'");
+        expect(selectSql).toContain('ORDER BY created_at, message_id');
+        expect(selectParams).toEqual(['dispatch.delivery_complaint.updated', 2]);
+        const [[sql, params]] = updates(manager) as unknown as [[string, unknown[][]]];
+        expect(sql).toContain("status = 'pending'");
+        expect(sql).toContain('attempts = 0');
+        expect(sql).toContain("status = 'failed'");
+        expect(params).toEqual([[MESSAGE_ID, second]]);
+        const assignments = sql.slice(sql.indexOf('SET'), sql.indexOf('WHERE'));
+        for (const column of ['message_id', 'payload', 'created_at', 'last_error', 'type']) expect(assignments).not.toContain(column);
+    });
+
+    it('takes the default limit and no type filter when the caller gives none', async () => {
+        const { service, manager } = setupBatch([failedRow()]);
+
+        await service.requeueBatch({});
+
+        const [[, params]] = manager.query.mock.calls as unknown as [[string, unknown[]]];
+        expect(params).toEqual([null, 100]);
+    });
+
+    it('is not an error when nothing failed: it answers 0 and writes nothing', async () => {
+        const { service, manager } = setupBatch([], 0);
+
+        const result = await service.requeueBatch({ type: 'dispatch.rma.authorization_requested' });
+
+        expect(result).toMatchObject({ requeued: 0, remaining: 0, messages: [] });
+        expect(updates(manager)).toHaveLength(0);
+    });
+});

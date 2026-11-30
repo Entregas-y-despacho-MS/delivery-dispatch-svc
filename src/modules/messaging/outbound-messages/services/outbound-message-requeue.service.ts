@@ -1,7 +1,9 @@
 import { Injectable } from '@nestjs/common';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource } from 'typeorm';
+import { REQUEUE_BATCH_DEFAULT } from '../dto/requeue-outbound-messages.dto.js';
 import { RequeuedOutboundMessageDto } from '../dto/requeued-outbound-message.dto.js';
+import { RequeuedOutboundMessagesBatchDto } from '../dto/requeued-outbound-messages-batch.dto.js';
 import { OutboundMessageNotFailedException, OutboundMessageNotFoundException } from '../exceptions/index.js';
 
 interface OutboxRow {
@@ -53,6 +55,53 @@ export class OutboundMessageRequeueService {
                 previousAttempts: message.attempts,
                 lastError: message.last_error,
                 requeuedAt: requeued.requeued_at,
+            };
+        });
+    }
+
+    /**
+     * Reprocess of every message that gave up for the same cause (a topic that did not exist yet, a role granted late): the oldest
+     * `failed` ones, optionally of one `type`, up to `limit`. It does exactly what {@link requeue} does to each, in one transaction,
+     * oldest first so the updates of one complaint go out in the order they were written (CRM also keeps the highest `recordVersion`).
+     *
+     * `SKIP LOCKED` makes a concurrent batch (or an individual requeue) take the rows the other one is not holding, so no message is
+     * requeued twice; `remaining` counts what is still `failed` after this call. Nothing `failed` is not an error: `requeued` is 0.
+     */
+    async requeueBatch(filter: { type?: string; limit?: number }): Promise<RequeuedOutboundMessagesBatchDto> {
+        const limit = filter.limit ?? REQUEUE_BATCH_DEFAULT;
+        const type = filter.type ?? null;
+        return await this.dataSource.transaction(async (manager) => {
+            const picked: OutboxRow[] = await manager.query(
+                `SELECT message_id, type, status, attempts, last_error
+                   FROM outbound_messages
+                  WHERE status = 'failed' AND ($1::varchar IS NULL OR type = $1)
+                  ORDER BY created_at, message_id
+                  LIMIT $2
+                    FOR UPDATE SKIP LOCKED`,
+                [type, limit],
+            );
+
+            let requeuedAt = new Date();
+            if (picked.length > 0) {
+                const [[stamp]]: [{ requeued_at: Date }[], number] = await manager.query(
+                    `UPDATE outbound_messages
+                        SET status = 'pending', attempts = 0, next_attempt_at = NOW()
+                      WHERE message_id = ANY($1::uuid[]) AND status = 'failed'
+                  RETURNING NOW() AS requeued_at`,
+                    [picked.map((row) => row.message_id)],
+                );
+                requeuedAt = stamp.requeued_at;
+            }
+
+            const [{ remaining }]: { remaining: string }[] = await manager.query(
+                `SELECT COUNT(*) AS remaining FROM outbound_messages WHERE status = 'failed' AND ($1::varchar IS NULL OR type = $1)`,
+                [type],
+            );
+            return {
+                requeued: picked.length,
+                remaining: Number(remaining),
+                requeuedAt,
+                messages: picked.map((row) => ({ messageId: row.message_id, type: row.type, previousAttempts: row.attempts, lastError: row.last_error })),
             };
         });
     }
