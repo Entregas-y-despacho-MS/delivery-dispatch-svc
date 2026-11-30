@@ -1,4 +1,4 @@
-import { ApiProperty } from '@nestjs/swagger';
+import { ApiExtraModels, ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { OtdBasis } from '../domain/otd-basis.js';
 
 export class AppliedFiltersDto {
@@ -24,7 +24,7 @@ export class OtdMetricsDto {
     @ApiProperty({ type: 'integer', minimum: 0, example: 35, description: 'Numerator: eligible dispatches delivered inside their committed window (both ends included)' })
     numerator!: number;
 
-    @ApiProperty({ type: 'integer', minimum: 0, example: 42, description: 'Denominator: the eligible universe. For `basis=promise`, delivery dispatches with a valid window whose promise expired inside the range, open and not delivered ones included. For `basis=deliveredAt`, the delivered ones closed inside the range' })
+    @ApiProperty({ type: 'integer', minimum: 0, example: 42, description: 'Denominator: the eligible universe. For `basis=promise`, the delivery dispatches whose MEASURED promise (from the promise history) expired inside the range, open and not delivered ones included. For `basis=deliveredAt`, the delivered ones closed inside the range' })
     denominator!: number;
 
     @ApiProperty({ type: 'integer', minimum: 0, example: 42, description: 'Sample size of the rate; the same figure as `denominator`, shown with the rate' })
@@ -36,16 +36,16 @@ export class OtdMetricsDto {
     @ApiProperty({ type: 'integer', minimum: 0, example: 7, description: 'Eligible dispatches that were not delivered inside the window (delivered late, still open, not delivered, returned or cancelled after the promise expired)' })
     notOnTimeCount!: number;
 
-    @ApiProperty({ type: 'integer', minimum: 0, example: 1, description: 'Dispatches without a valid window (missing, or ending before it starts). Shown apart: they are neither in the denominator nor counted as 0' })
+    @ApiProperty({ type: 'integer', minimum: 0, example: 1, description: 'Only with `basis=deliveredAt`: delivered dispatches without a valid window (missing, or ending before it starts), shown apart: they are neither in the denominator nor counted as 0. Always 0 with `basis=promise`: a delivery with no valid window has no promise in the history, so it is not measured' })
     invalidWindowCount!: number;
 
     @ApiProperty({ type: ExcludedCancellationsDto, description: 'Cancellations excluded from the denominator, with the reason' })
     excludedCancellations!: ExcludedCancellationsDto;
 
-    @ApiProperty({ type: 'integer', minimum: 0, example: 0, description: 'Cancelled dispatches with no window, so it cannot be told whether the promise had expired when they were cancelled. They are out of the rate; above 0 the rate is not reliable (N/D for the affected history)' })
+    @ApiProperty({ type: 'integer', minimum: 0, example: 0, description: 'Always 0 with `basis=promise` and `basis=deliveredAt` since ST-383.2: kept so the contract does not change. A delivery with no promise history is counted in `promise.unmeasurableCount` instead, and makes the rate N/D' })
     unreconstructableCancellationCount!: number;
 
-    @ApiProperty({ type: 'integer', minimum: 0, example: 4, description: 'Eligible dispatches whose window was changed after it was first promised. They are measured against the window in force (the last one accepted); the original promise is kept in the reschedule history for comparison' })
+    @ApiProperty({ type: 'integer', minimum: 0, example: 4, description: 'With `basis=promise`: the deliveries of the cohort whose window was changed AFTER their promise expired (the expired promise is the one measured; same figure as `promise.replacedAfterExpiryCount`). With `basis=deliveredAt`: delivered dispatches whose window was changed at any time, measured against the window in force' })
     rescheduledPromiseCount!: number;
 }
 
@@ -101,7 +101,50 @@ export class FirstAttemptDto {
     coverage!: AttemptCoverageDto;
 }
 
+export class OtdBreakdownDto {
+    @ApiProperty({ type: 'integer', minimum: 0, example: 35, description: 'Delivered inside the promised window (both ends included). The numerator of the rate' })
+    onTime!: number;
+
+    @ApiProperty({ type: 'integer', minimum: 0, example: 3, description: 'Delivered, but outside the promised window (a delivered one with no closing time is counted here, never as on time)' })
+    late!: number;
+
+    @ApiProperty({ type: 'integer', minimum: 0, example: 2, description: 'Not finished yet (active, or waiting for a new window) with its promise expired. It stays in the denominator and counts as a miss' })
+    openOverdue!: number;
+
+    @ApiProperty({ type: 'integer', minimum: 0, example: 2, description: 'Finished without a delivery (failed, returned, or cancelled after the promise expired). Shown apart so they are not mistaken for late deliveries' })
+    closedUndelivered!: number;
+}
+
+export class OtdNdDto {
+    @ApiProperty({ type: String, enum: ['no_valid_cohort', 'history_coverage_incomplete'], example: 'no_valid_cohort', description: '`no_valid_cohort`: no delivery whose promise expired in the range is left to measure. `history_coverage_incomplete`: some deliveries of the range have no promise history (see `unmeasurableCount`), so the rate would be over an incomplete cohort' })
+    reason!: string;
+}
+
+export class PromiseOtdDetailDto {
+    @ApiProperty({ type: OtdBreakdownDto, description: 'The cohort split in classes that never overlap: each delivery is in exactly one. `onTime + late + openOverdue + closedUndelivered` is the denominator' })
+    breakdown!: OtdBreakdownDto;
+
+    @ApiProperty({ type: 'integer', minimum: 0, example: 1, description: 'Deliveries of the cohort whose promise was changed after it expired: the expired promise is the one measured, so the change does not hide the miss' })
+    replacedAfterExpiryCount!: number;
+
+    @ApiProperty({ type: 'integer', minimum: 0, example: 0, description: 'Deliveries of the cohort measured from a promise history rebuilt from older logs (not written when the promise was made)' })
+    reconstructedCount!: number;
+
+    @ApiProperty({ type: 'integer', minimum: 0, example: 0, description: 'Notified deliveries of the range with no promise history: they cannot be measured. Above 0 the rate is N/D (`nd.reason` = `history_coverage_incomplete`)' })
+    unmeasurableCount!: number;
+}
+
+@ApiExtraModels(OtdNdDto, PromiseOtdDetailDto)
 export class OtdReportDto {
+    @ApiProperty({ type: String, example: 'otd-promise-v1', description: 'Version of the rule that produced the figure (cohort, classification and N/D conditions). Store it with the figure to compare later ones with the same rule' })
+    ruleVersion!: string;
+
+    @ApiProperty({ nullable: true, allOf: [{ $ref: getSchemaPath(OtdNdDto) }], description: 'Why the rate is N/D; null when it can be shown. When it is set, `metrics.percentage` is null' })
+    nd!: OtdNdDto | null;
+
+    @ApiProperty({ nullable: true, allOf: [{ $ref: getSchemaPath(PromiseOtdDetailDto) }], description: 'Classes of the cohort and the counts of the promise history. Only with `basis=promise`; null with `basis=deliveredAt`' })
+    promise!: PromiseOtdDetailDto | null;
+
     @ApiProperty({ type: String, format: 'date', example: '2026-11-01', description: 'First Bolivia day of the range, inclusive (YYYY-MM-DD)' })
     from!: string;
 

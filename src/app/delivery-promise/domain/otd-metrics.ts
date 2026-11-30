@@ -1,5 +1,6 @@
 import { OPERATING_TIME_ZONE } from '../../../modules/dispatch/dispatches/utils/operating-date.util.js';
-import { CANCELLATION_EXCLUSION_REASON_BY_BASIS, OTD_DATE_BASIS, OtdBasis } from './otd-basis.js';
+import { CANCELLATION_EXCLUSION_REASON, CANCELLATION_EXCLUSION_REASON_BY_BASIS, OTD_DATE_BASIS, OtdBasis } from './otd-basis.js';
+import { PROMISE_OTD_RULE_VERSION, promiseRate, type PromiseOtdCounts } from './promise-otd-rule.js';
 import { unavailableFirstAttempt } from './first-attempt.js';
 import { percentage } from './percentage.js';
 import type { AppliedFiltersDto, FirstAttemptDto, OtdMetricsDto, OtdReportDto } from '../dto/otd-report.dto.js';
@@ -29,6 +30,9 @@ export function appliedFilters(filters: { zoneId?: number; serviceLevelId?: numb
 export function buildOtdReport(basis: OtdBasis, query: { from: string; to: string; zoneId?: number; serviceLevelId?: number; status?: string }, counts: OtdCounts, now: Date, firstAttempt: FirstAttemptDto = unavailableFirstAttempt()): OtdReportDto {
     const metrics = buildOtdMetrics(counts, basis);
     return {
+        ruleVersion: DELIVERED_AT_RULE_VERSION,
+        nd: null,
+        promise: null,
         from: query.from,
         to: query.to,
         basis,
@@ -39,6 +43,47 @@ export function buildOtdReport(basis: OtdBasis, query: { from: string; to: strin
         metrics,
         firstAttempt,
         empty: counts.eligible === 0 && counts.invalidWindow === 0 && counts.excludedCancellations === 0 && counts.unreconstructableCancellations === 0,
+    };
+}
+
+/** The punctuality by closing time keeps the ES-54 rule; it has its own version so it is never confused with the cohort rule. */
+export const DELIVERED_AT_RULE_VERSION = 'otd-delivered-at-v1';
+
+/**
+ * The full answer of the OTD by cohort of measured promise (ST-383.2): same shape as `buildOtdReport`, with the rule
+ * version, the classes of the cohort, the promise-history counts and the N/D cause. `percentage` is null whenever the rate is N/D.
+ */
+export function buildPromiseOtdReport(query: { from: string; to: string; zoneId?: number; serviceLevelId?: number; status?: string }, counts: PromiseOtdCounts, now: Date, firstAttempt: FirstAttemptDto = unavailableFirstAttempt()): OtdReportDto {
+    const rate = promiseRate(counts);
+    return {
+        ruleVersion: PROMISE_OTD_RULE_VERSION,
+        nd: rate.nd ? { reason: rate.nd } : null,
+        promise: {
+            breakdown: { onTime: counts.onTime, late: counts.late, openOverdue: counts.openOverdue, closedUndelivered: counts.closedUndelivered },
+            replacedAfterExpiryCount: counts.replacedAfterExpiry,
+            reconstructedCount: counts.reconstructed,
+            unmeasurableCount: counts.unmeasurable,
+        },
+        from: query.from,
+        to: query.to,
+        basis: OtdBasis.PROMISE,
+        dateBasis: OTD_DATE_BASIS[OtdBasis.PROMISE],
+        timeZone: OPERATING_TIME_ZONE,
+        asOf: now.toISOString(),
+        filters: appliedFilters(query),
+        metrics: {
+            numerator: rate.numerator,
+            denominator: rate.denominator,
+            n: rate.denominator,
+            percentage: rate.percentage,
+            notOnTimeCount: rate.denominator - rate.numerator,
+            invalidWindowCount: 0,
+            excludedCancellations: { count: counts.excludedByCancellation, reason: CANCELLATION_EXCLUSION_REASON },
+            unreconstructableCancellationCount: 0,
+            rescheduledPromiseCount: counts.replacedAfterExpiry,
+        },
+        firstAttempt,
+        empty: rate.denominator === 0 && counts.excludedByCancellation === 0 && counts.unmeasurable === 0,
     };
 }
 

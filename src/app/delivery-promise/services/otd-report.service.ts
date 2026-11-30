@@ -1,7 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { assertSlaRange } from '../../sla-report/domain/sla-date-range.js';
 import { OtdBasis } from '../domain/otd-basis.js';
-import { buildOtdReport } from '../domain/otd-metrics.js';
+import { buildOtdReport, buildPromiseOtdReport } from '../domain/otd-metrics.js';
 import type { DeliveryPromiseFilters } from '../repositories/delivery-promise.sql.js';
 import { OtdRepository } from '../repositories/otd.repository.js';
 import { FirstAttemptService } from './first-attempt.service.js';
@@ -19,11 +19,15 @@ export class OtdReportService {
         private readonly firstAttempts: FirstAttemptService,
     ) {}
 
-    /** The OTD by cohort of promise: delivered inside the window / eligible dispatches whose promise expired in the range, open ones included. */
+    /**
+     * The OTD by cohort of measured promise (ST-383.2): delivered inside the promised window / deliveries whose promise
+     * (the one measured from the history of ST-383.1) expired in the range, open ones included. N/D with its cause when the
+     * cohort is empty or part of it has no history.
+     */
     async getPromiseOtd(filters: DeliveryPromiseFilters, now: Date = new Date()): Promise<OtdReportDto> {
         assertSlaRange(filters.from, filters.to);
-        const [counts, firstAttempt] = await Promise.all([this.repository.countCohort(filters, now), this.firstAttempts.getFirstAttempt(filters)]);
-        return buildOtdReport(OtdBasis.PROMISE, filters, counts, now, firstAttempt);
+        const [counts, firstAttempt] = await Promise.all([this.repository.countPromiseCohort(filters, now), this.firstAttempts.getFirstAttempt(filters)]);
+        return buildPromiseOtdReport(filters, counts, now, firstAttempt);
     }
 
     /**

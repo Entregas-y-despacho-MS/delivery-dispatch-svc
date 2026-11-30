@@ -4,6 +4,7 @@ import { IsDateString, IsIn, IsInt, IsOptional, Matches, Max, Min } from 'class-
 import { INT4_MAX } from '../../../shared/constants/int4.js';
 import { DispatchStatusEnum } from '../../../shared/enums/dispatch-status.enum.js';
 import { OtdBasis } from '../domain/otd-basis.js';
+import { OtdCaseOutcome, OtdDimension, OtdGranularity } from '../domain/otd-series.js';
 
 const DATE_MESSAGE = (name: string) => `The '${name}' parameter must be a valid date in YYYY-MM-DD format.`;
 const STATUSES = Object.values(DispatchStatusEnum);
@@ -65,4 +66,43 @@ export class DeliveryBacklogParamsDto extends DeliveryPromiseFiltersDto {
     @Min(1, { message: "The 'overdueLimit' parameter must be >= 1." })
     @Max(OVERDUE_LIST_MAX_LIMIT, { message: `The 'overdueLimit' parameter must be <= ${OVERDUE_LIST_MAX_LIMIT}.` })
     overdueLimit?: number;
+}
+
+export class OtdTrendParamsDto extends DeliveryPromiseFiltersDto {
+    @ApiPropertyOptional({ enum: OtdGranularity, default: OtdGranularity.DAY, description: 'Size of the periods: `day` (default) or `week` (named by its Monday)' })
+    @IsOptional()
+    @IsIn(Object.values(OtdGranularity), { message: "The 'granularity' parameter must be one of: day, week." })
+    granularity?: OtdGranularity;
+}
+
+export class OtdBreakdownParamsDto extends DeliveryPromiseFiltersDto {
+    @ApiProperty({ enum: OtdDimension, description: 'What the cohort is split by: the day the promise expired (`date`), delivery zone (`zone`), shift of the promise (`shift`, morning or afternoon by the Bolivia hour it starts) or service level (`serviceLevel`)' })
+    @IsIn(Object.values(OtdDimension), { message: "The 'by' parameter must be one of: date, zone, shift, serviceLevel." })
+    by!: OtdDimension;
+}
+
+export const CASES_MAX_LIMIT = 100;
+const CASES_MAX_PAGE = 1_000_000;
+
+export class OtdCasesParamsDto extends DeliveryPromiseFiltersDto {
+    @ApiPropertyOptional({ enum: OtdCaseOutcome, description: 'Only the cases with this outcome. Without it, the whole cohort of the OTD (`on_time`, `late`, `open_overdue` and `closed_undelivered`). `excluded_by_cancellation` lists apart the deliveries a cancellation on or before the end of their promise left out of the rate' })
+    @IsOptional()
+    @IsIn(Object.values(OtdCaseOutcome), { message: `The 'outcome' parameter must be one of: ${Object.values(OtdCaseOutcome).join(', ')}.` })
+    outcome?: OtdCaseOutcome;
+
+    @ApiPropertyOptional({ type: 'integer', description: `Page number (starts at 1, up to ${CASES_MAX_PAGE}). Default: 1.`, example: 1, default: 1, minimum: 1, maximum: CASES_MAX_PAGE })
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt({ message: "The 'page' parameter must be an integer." })
+    @Min(1, { message: "The 'page' parameter must be >= 1." })
+    @Max(CASES_MAX_PAGE, { message: `The 'page' parameter must be <= ${CASES_MAX_PAGE}.` })
+    page: number = 1;
+
+    @ApiPropertyOptional({ type: 'integer', description: `Cases per page. Default: 10, maximum: ${CASES_MAX_LIMIT}.`, example: 10, default: 10, minimum: 1, maximum: CASES_MAX_LIMIT })
+    @IsOptional()
+    @Type(() => Number)
+    @IsInt({ message: "The 'limit' parameter must be an integer." })
+    @Min(1, { message: "The 'limit' parameter must be >= 1." })
+    @Max(CASES_MAX_LIMIT, { message: `The 'limit' parameter must be <= ${CASES_MAX_LIMIT}.` })
+    limit: number = 10;
 }

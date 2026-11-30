@@ -9,6 +9,7 @@ import { AppConfig } from '../src/config/services/app.config.js';
 import { hashPassword } from '../src/shared/utils/crypto.util.js';
 import { HttpExceptionFilter } from '../src/shared/filters/index.js';
 import { todayInOperatingTimeZone } from '../src/modules/dispatch/dispatches/utils/operating-date.util.js';
+import { insertPromiseHistory, promisedBefore, type PromisedWindow } from './helpers/promise-history.fixtures.js';
 import { withEventPurge } from './helpers/purge-append-only-events.js';
 
 type Actor = 'coordinator' | 'supervisor' | 'driver';
@@ -22,6 +23,8 @@ interface Seed {
     window: [string, string] | null;
     closedAt?: string;
     batch?: 'in_execution';
+    /** The promises the customer was given, in order. Without it, the current window was the only promise. */
+    history?: PromisedWindow[];
 }
 
 // March 2020: the past, so every promise has expired and no other suite writes there. Bolivia is UTC-4: 14:00-16:00 there is 18:00Z-20:00Z.
@@ -58,7 +61,16 @@ describe('GET /reports/otd and /reports/otd/backlog (e2e, ST-301.1)', () => {
             ],
         );
         ids.dispatch[seed.n] = id;
+        await recordHistory(id, seed);
         return id;
+    };
+
+    /** The history of ST-383.1 the OTD measures: the window is a promise only if it can be measured (it ends after it starts). */
+    const recordHistory = async (dispatchId: number, seed: Seed) => {
+        const validWindow = seed.window !== null && seed.window[1] >= seed.window[0];
+        const history = seed.history ?? (validWindow ? [{ window: seed.window!, at: promisedBefore(seed.window![0]) }] : []);
+        const cancellation = seed.status === 'cancelled' && history.length > 0 && seed.closedAt ? { at: seed.closedAt } : undefined;
+        await insertPromiseHistory(dataSource, dispatchId, history, cancellation);
     };
 
     const iso = (offsetMs: number) => new Date(Date.now() + offsetMs).toISOString();
@@ -118,8 +130,8 @@ describe('GET /reports/otd and /reports/otd/backlog (e2e, ST-301.1)', () => {
         await insertDispatch({ n: 8, status: 'cancelled', zone: 'MAR', level: 'L1', window: null, closedAt: '2020-03-16T15:00:00Z' });           // cancelled, no window: cannot be told
         await insertDispatch({ n: 9, status: 'delivered', zone: 'MAR', level: 'L1', window: null, closedAt: '2020-03-17T19:00:00Z' });           // delivered without window: invalid
         await insertDispatch({ n: 10, status: 'assigned', zone: 'MAR', level: 'L1', window: ['2020-03-18T20:00:00Z', '2020-03-18T18:00:00Z'] });  // window ends before it starts: invalid
-        await insertDispatch({ n: 11, status: 'delivered', zone: 'MAR', level: 'L1', window: win('19'), closedAt: '2020-03-19T19:00:00Z' });     // rescheduled, delivered inside the new window
-        await insertDispatch({ n: 12, status: 'cancelled', zone: 'MAR', level: 'L1', window: win('25'), closedAt: '2020-03-07T15:00:00Z' });     // cancelled before its reschedule: the promise then was March 8
+        await insertDispatch({ n: 11, status: 'delivered', zone: 'MAR', level: 'L1', window: win('19'), closedAt: '2020-03-19T19:00:00Z', history: [{ window: win('05'), at: '2020-03-01T10:00:00Z' }, { window: win('19'), at: '2020-03-04T10:00:00Z' }] });     // rescheduled, delivered inside the new window
+        await insertDispatch({ n: 12, status: 'cancelled', zone: 'MAR', level: 'L1', window: win('25'), closedAt: '2020-03-07T15:00:00Z', history: [{ window: win('08'), at: '2020-03-01T10:00:00Z' }] });     // cancelled before its reschedule: the promise then was March 8
         await insertDispatch({ n: 13, status: 'delivered', zone: 'OTHER', level: 'L1', window: win('10'), closedAt: '2020-03-10T19:00:00Z' });   // another zone
         await dataSource.query(
             `INSERT INTO dispatch_events (dispatch_id, event_type, metadata, created_at) VALUES ($1, 'status_changed', '{"status":"assigned"}'::jsonb, '2020-03-11T12:00:00Z')`,
@@ -176,18 +188,25 @@ describe('GET /reports/otd and /reports/otd/backlog (e2e, ST-301.1)', () => {
                 firstAttempt: { available: expect.any(Boolean), coverage: { complete: expect.any(Boolean) } }, // measured in first-attempt.e2e-spec.ts
                 empty: false,
             });
-            // Eligible: 1 (on time), 2 (late), 3 (open), 4 (failed), 5 (returned), 7 (cancelled after the promise), 11 (on time, rescheduled).
+            // Cohort of the measured promise: 1 (on time), 2 (late), 3 (open), 4 (failed), 5 (returned), 7 (cancelled after the promise), 11 (on time:
+            // its change was made before the first promise expired, so the new one rules). 8, 9 and 10 have no promise in the history: they are not measured.
             expect(response.body.metrics).toEqual({
                 numerator: 2,
                 denominator: 7,
                 n: 7,
                 percentage: 28.6,
                 notOnTimeCount: 5,
-                invalidWindowCount: 2, // 9 (delivered without window), 10 (window ends before it starts)
+                invalidWindowCount: 0,
                 excludedCancellations: { count: 2, reason: 'cancelled_before_promise_expired' }, // 6 and 12
-                unreconstructableCancellationCount: 1, // 8
-                rescheduledPromiseCount: 1, // 11
+                unreconstructableCancellationCount: 0,
+                rescheduledPromiseCount: 0, // none of the changes came after its promise expired
             });
+            expect(response.body).toMatchObject({
+                ruleVersion: 'otd-promise-v1',
+                nd: null,
+                promise: { breakdown: { onTime: 2, late: 1, openOverdue: 1, closedUndelivered: 3 }, replacedAfterExpiryCount: 0, reconstructedCount: 0, unmeasurableCount: 0 },
+            });
+            expect(response.body.asOf).toEqual(expect.any(String));
         });
 
         it('measures a rescheduled dispatch against the window in force and a cancellation against the promise it had when it was cancelled', async () => {
@@ -214,7 +233,7 @@ describe('GET /reports/otd and /reports/otd/backlog (e2e, ST-301.1)', () => {
             expect(level.body.filters.serviceLevelId).toBe(ids.level.L2);
 
             const status = await otd({ ...MARCH, zoneId: ids.zone.MAR, status: 'assigned' });
-            expect(status.body.metrics).toMatchObject({ numerator: 0, denominator: 1, invalidWindowCount: 1 });
+            expect(status.body.metrics).toMatchObject({ numerator: 0, denominator: 1, invalidWindowCount: 0 });
 
             const other = await otd({ ...MARCH, zoneId: ids.zone.OTHER });
             expect(other.body.metrics).toMatchObject({ numerator: 1, denominator: 1 });
@@ -347,11 +366,18 @@ describe('GET /reports/otd and /reports/otd/backlog (e2e, ST-301.1)', () => {
             expect(JSON.stringify(response.body.message)).toContain(message);
         });
 
-        it.each(['', '/backlog'])('401 without a token, 403 for the supervisor and the driver, 200 for the coordinator (%s)', async (path) => {
-            expect((await get(null, path, MARCH)).status).toBe(401);
-            expect((await get('supervisor', path, MARCH)).status).toBe(403);
-            expect((await get('driver', path, MARCH)).status).toBe(403);
-            expect((await get('coordinator', path, MARCH)).status).toBe(200);
+        it('401 without a token, 403 for the driver, 200 for the coordinator and the supervisor (ST-383.2) on the OTD', async () => {
+            expect((await get(null, '', MARCH)).status).toBe(401);
+            expect((await get('driver', '', MARCH)).status).toBe(403);
+            expect((await get('coordinator', '', MARCH)).status).toBe(200);
+            expect((await get('supervisor', '', MARCH)).status).toBe(200);
+        });
+
+        it('401 without a token, 403 for the supervisor and the driver, 200 for the coordinator on the backlog', async () => {
+            expect((await get(null, '/backlog', MARCH)).status).toBe(401);
+            expect((await get('supervisor', '/backlog', MARCH)).status).toBe(403);
+            expect((await get('driver', '/backlog', MARCH)).status).toBe(403);
+            expect((await get('coordinator', '/backlog', MARCH)).status).toBe(200);
         });
     });
 });
