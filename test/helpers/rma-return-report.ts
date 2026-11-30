@@ -148,16 +148,11 @@ export interface ReportScenario {
 
 export class ReturnReport {
     readonly scenarios: ReportScenario[] = [];
-    /** Criteria the application does not meet today, with what was observed. */
-    readonly unmet: { criterion: string; observed: string }[] = [];
     /** Behaviour seen in the run that is outside these criteria and worth a look; the suite does not assert it. */
     readonly observations: string[] = [];
 
     render(title: string, run: string): string {
         const lines = [`# ${title}`, '', `Ejecución ${run}. Escenarios con estado final verificado: ${this.scenarios.length}.`, ''];
-        lines.push('## Criterios que NO se cumplen hoy', '');
-        if (this.unmet.length === 0) lines.push('Esta ejecución no los comprueba: ver el reporte de la suite con el bus en memoria.');
-        for (const item of this.unmet) lines.push(`- ${item.criterion} Observado: ${item.observed}`);
         if (this.observations.length > 0) {
             lines.push('', '## Observaciones fuera de los criterios', '', ...this.observations.map((text) => `- ${text}`));
         }

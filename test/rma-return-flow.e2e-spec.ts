@@ -7,9 +7,6 @@
  * final resuelto a mano en los tres lados (Despachos, Inventarios simulado y CRM simulado). El despacho reclamado va en una
  * ruta que sigue en ejecución, que no debe cambiar en ningún caso.
  *
- * Lo que un criterio pide y la aplicación todavía NO hace queda en `it.fails` / `it.todo` con el título «NO SE CUMPLE»: el
- * `it.fails` ejecuta el criterio de verdad y se pone en rojo el día que se implemente, para reemplazarlo por la prueba normal.
- *
  * Usa el bus en memoria; contra el emulador de Pub/Sub, ver rma-return-flow.pubsub.e2e-spec.ts. El reporte de ejecución
  * (mensajes e IDs correlacionados y estados finales, sin datos personales) se escribe solo si se pide:
  *   RMA_FLOW_REPORT_DIR=/tmp/rma DB_HOST=... DB_PORT=... DB_NAME=... DB_USER=... DB_PASSWORD=... \
@@ -447,7 +444,9 @@ describe('ST-308.5 — devolución de punta a punta con CRM e Inventarios simula
             unknown.data.authorizationRequestId = uuidv7();
             expect(await refused(REQUESTED, unknown)).toEqual(['unknownAuthorization']);
             await journey.deliver(RECEIPT, journey.receipt(complaint, 'complete'));
-            expect(await refused(CANCELLED, cancellation(complaint, 'CUSTOMER_WITHDREW', 2))).toHaveLength(1);
+            const foreign = cancellation(complaint, 'CUSTOMER_WITHDREW', 2);
+            foreign.data.authorizationRequestId = uuidv7();
+            expect(await refused(CANCELLED, foreign)).toEqual(['unknownAuthorization']);
             expect(await stopsOf(complaint)).toEqual([]);
             expect((await outboxOf(complaint)).map((row) => row.type).filter((type) => type !== COMPLAINT_UPDATED)).toEqual([AUTHORIZATION_REQUESTED]);
 
@@ -569,45 +568,79 @@ describe('ST-308.5 — devolución de punta a punta con CRM e Inventarios simula
             });
         });
 
-        describe('con una diferencia abierta que espera instrucción de Inventarios', () => {
-            let complaint: Complaint;
-            let observed: { collection: number; arrival: number; published: string[] };
-
-            // The preparation fails loudly on its own; only the criterion itself is left to the `it.fails`.
-            beforeAll(async () => {
-                complaint = await newComplaint();
-                await requestAuthorization(complaint);
-                await approve(complaint);
-                await planAndLeave(complaint);
-                expect((await reportException(complaint, await exceptionBody(complaint))).status).toBe(200);
-                await publish();
-                const before = inventory.pickupMessages(complaint.rmaId).length;
+        it('con la diferencia abierta no se cobra el recojo; solo una versión más nueva del RMA lo desbloquea, aunque la parada ya esté en la calle', async () => {
+            const complaint = await newComplaint();
+            await requestAuthorization(complaint);
+            await approve(complaint);
+            await planAndLeave(complaint);
+            expect((await reportException(complaint, await exceptionBody(complaint))).status).toBe(200);
+            await publish();
+            const queued = (await outboxOf(complaint)).length;
+            const expectBlocked = async () => {
                 const collection = await tryCollect(complaint);
-                const arrival = await tryArrive(complaint);
-                await publish();
-                observed = {
-                    collection: collection.status, arrival: arrival.status,
-                    published: inventory.pickupMessages(complaint.rmaId).slice(before).map((message) => String(message.data.status)),
-                };
-                report.unmet.push({
-                    criterion: 'La discrepancia no avanza hasta la instrucción de Inventarios.',
-                    observed: `con la excepción await_new_instructions abierta y sin instrucción, el cobro respondió ${observed.collection} y la llegada ${observed.arrival}; Despachos publicó ${observed.published.join(', ') || 'nada'} (rmaId ${complaint.rmaId}).`,
-                });
-                report.scenarios.push({
-                    name: 'NO SE CUMPLE: la diferencia abierta no bloquea el cobro ni la llegada', complaint,
-                    final: await finalStateOf(db, complaint, inventory, crm), messages: trail.of(complaint),
-                });
-            }, 60_000);
+                expect([collection.status, collection.body.error]).toEqual([409, 'RETURN_PICKUP_AWAITING_INSTRUCTION']);
+            };
 
-            it.fails('NO SE CUMPLE: el cobro se rechaza hasta que llegue la instrucción', () => {
-                expect(observed.collection).not.toBe(200);
+            await expectBlocked();
+            // The approval already applied, delivered again as a new message, is not an instruction.
+            await journey.deliver(REQUESTED, journey.approval(complaint, 1));
+            await expectBlocked();
+            expect((await stopsOf(complaint))[0]!.status).toBe('in_transit');
+            expect(await outboxOf(complaint)).toHaveLength(queued);
+
+            await journey.deliver(REQUESTED, instruction(complaint, 2, 1));
+            const collection = await tryCollect(complaint);
+            expect(collection.status, JSON.stringify(collection.body)).toBe(200);
+            const arrival = await tryArrive(complaint);
+            expect(arrival.status, JSON.stringify(arrival.body)).toBe(200);
+            await publish();
+            await receive(complaint, 'complete');
+
+            await settle('Diferencia abierta: bloquea el cobro hasta la instrucción versionada', complaint, {
+                authorization: 'approved', pickups: [stop('returned_to_warehouse', true, true, 'closed')], receipts: ['complete/applied'],
+                inventory: {
+                    authorization: 'approved', rmaVersion: 2, pickup: ['1:planned', '2:exception', '3:picked_up', '4:arrived'], pickupStatus: 'arrived',
+                    receipt: `${complaint.receiptId}:complete`,
+                },
+                crm: [...CRM_PLANNED, 'picked_up', 'receipt_complete'],
             });
+        });
 
-            it.fails('NO SE CUMPLE: la llegada al almacén se rechaza hasta que llegue la instrucción', () => {
-                expect(observed.arrival).not.toBe(200);
+        it('con la diferencia informada después del cobro no se registra la llegada hasta la instrucción; el reintento del cobro sigue respondiendo', async () => {
+            const complaint = await newComplaint();
+            await requestAuthorization(complaint);
+            await approve(complaint);
+            await planAndLeave(complaint);
+            const body = await collectionBody(complaint);
+            const collect = () => journey.post(`/dispatches/${complaint.pickupDispatchId}/return-pickup`, body, 'driver');
+            expect((await collect()).status).toBe(200);
+            expect((await reportException(complaint, await exceptionBody(complaint))).status).toBe(200);
+            await publish();
+            const queued = (await outboxOf(complaint)).length;
+
+            // The collection already done is not undone: its retry answers the original result.
+            expect((await collect()).status).toBe(200);
+            const blocked = await tryArrive(complaint);
+            expect([blocked.status, blocked.body.error]).toEqual([409, 'RETURN_PICKUP_AWAITING_INSTRUCTION']);
+            expect(await outboxOf(complaint)).toHaveLength(queued);
+
+            await journey.deliver(REQUESTED, instruction(complaint, 2, 1));
+            // A new difference after the instruction waits for the next one.
+            expect((await reportException(complaint, await exceptionBody(complaint))).status).toBe(200);
+            const again = await tryArrive(complaint);
+            expect([again.status, again.body.error]).toEqual([409, 'RETURN_PICKUP_AWAITING_INSTRUCTION']);
+            await journey.deliver(REQUESTED, instruction(complaint, 3, 1));
+            const arrival = await tryArrive(complaint);
+            expect(arrival.status, JSON.stringify(arrival.body)).toBe(200);
+
+            await settle('Diferencia después del cobro: bloquea la llegada hasta la instrucción versionada', complaint, {
+                authorization: 'approved', pickups: [stop('picked_up_in_transit', true, true, 'in_execution')],
+                inventory: {
+                    authorization: 'approved', rmaVersion: 3, pickup: ['1:planned', '2:picked_up', '3:exception', '4:exception', '5:arrived'],
+                    pickupStatus: 'arrived',
+                },
+                crm: [...CRM_PLANNED, 'picked_up'],
             });
-
-            it.todo('NO SE CUMPLE: la discrepancia no avanza hasta la instrucción versionada de Inventarios (falta el bloqueo en la aplicación)');
         });
     });
 
@@ -643,45 +676,24 @@ describe('ST-308.5 — devolución de punta a punta con CRM e Inventarios simula
             },
         );
 
-        it('una cancelación que se adelanta a su aprobación va al dead-letter; reenviada con el mismo messageId después, cancela', async () => {
+        it('una cancelación que se adelanta a su aprobación deja el RMA cancelado, y la aprobación atrasada o una versión mayor no crean parada', async () => {
             const complaint = await newComplaint();
             await requestAuthorization(complaint);
             const early = cancellation(complaint, 'CUSTOMER_WITHDREW', 2);
-            expect(await refused(CANCELLED, early)).toEqual(['ambiguousCorrelation']);
-            expect(await stopsOf(complaint)).toEqual([]);
-            await approve(complaint);
-            // The reprocess of the dead-letter: the same message, which the rejection did not burn.
             inventory.decide({ kind: 'cancelled', rmaId: complaint.rmaId, recordVersion: 2, reasonCode: 'CUSTOMER_WITHDREW' });
+
             await journey.deliver(CANCELLED, early);
-            expect(await send(CANCELLED, early)).toBe('duplicate');
+            await repeat(CANCELLED, early);
+            expect((await finalStateOf(db, complaint, inventory, crm)).dispatch.case).toBe('decided/request_RMA/cancelled');
+            await journey.deliver(REQUESTED, journey.approval(complaint, 1));
+            expect(await stopsOf(complaint)).toEqual([]);
+            await journey.deliver(REQUESTED, journey.approval(complaint, 3));
+            expect(await stopsOf(complaint)).toEqual([]);
 
-            await settle('Cancelación adelantada, reprocesada desde el dead-letter', complaint, {
-                authorization: 'cancelled', pickups: [stop('cancelled', false, false, null)],
-                inventory: { authorization: 'cancelled', rmaVersion: 2, pickup: ['1:cancelled'], pickupStatus: 'cancelled' },
-                crm: [...CRM_APPROVED, 'pickup_cancelled'],
-            });
-        });
-
-        describe('cuando la cancelación adelantada no se reprocesa', () => {
-            let status: string;
-
-            beforeAll(async () => {
-                const complaint = await newComplaint();
-                await requestAuthorization(complaint);
-                expect(await refused(CANCELLED, cancellation(complaint, 'CUSTOMER_WITHDREW', 2))).toHaveLength(1);
-                await journey.deliver(REQUESTED, journey.approval(complaint, 1));
-                const [created] = await stopsOf(complaint);
-                journey.track(created!.dispatch_id);
-                status = created!.status;
-                await publish();
-                report.unmet.push({
-                    criterion: 'Un evento atrasado no repone un estado ya superado.',
-                    observed: `la cancelación v2 que llegó antes que la aprobación v1 quedó en el dead-letter y la v1 atrasada creó la parada en ${status}; solo se corrige reprocesando la cancelación (rmaId ${complaint.rmaId}).`,
-                });
-            }, 60_000);
-
-            it.fails('NO SE CUMPLE: la aprobación atrasada no deja viva la parada de un RMA que Inventarios ya canceló', () => {
-                expect(status).not.toBe('pickup_scheduled');
+            await settle('Cancelación adelantada a su aprobación: el RMA queda cancelado sin parada', complaint, {
+                authorization: 'cancelled', pickups: [],
+                inventory: { authorization: 'cancelled', rmaVersion: 2, pickup: [], pickupStatus: null },
+                crm: ['under_investigation', 'authorization_pending', 'pickup_cancelled'],
             });
         });
 
@@ -1044,12 +1056,11 @@ describe('ST-308.5 — devolución de punta a punta con CRM e Inventarios simula
             expect(leaksIn(logs.text(), [...Object.values(journey.private), ...journey.secrets, '71111999', '72222888'])).toEqual([]);
         });
 
-        it('el reporte correlaciona cada mensaje con sus IDs, trae el estado final de los tres lados y lo no cumplido, sin datos privados', () => {
+        it('el reporte correlaciona cada mensaje con sus IDs, trae el estado final de los tres lados, sin datos privados', () => {
             const text = report.render('Devolución de punta a punta (bus en memoria)', RUN);
             const path = report.write('rma-return-flow.md', text);
 
-            expect(report.scenarios).toHaveLength(27);
-            expect(report.unmet).toHaveLength(2);
+            expect(report.scenarios).toHaveLength(28);
             for (const scenario of report.scenarios) {
                 const { complaint, messages } = scenario;
                 const topics = messages.map((message) => message.topic);
@@ -1057,7 +1068,6 @@ describe('ST-308.5 — devolución de punta a punta con CRM e Inventarios simula
                 for (const id of [complaint.crmCaseId, complaint.authorizationRequestId!, String(complaint.complaintId)]) expect(text).toContain(id);
                 expect(messages.every((message) => message.messageId !== '' && message.outcome !== ''), scenario.name).toBe(true);
             }
-            expect(text).toContain('## Criterios que NO se cumplen hoy');
             expect(leaksIn(text, [...Object.values(journey.private), ...journey.secrets, '71111999', '72222888', '-12.123456', '-63.123456'])).toEqual([]);
             if (path) process.stdout.write(`Reporte de la devolución: ${path}\n`);
         });
