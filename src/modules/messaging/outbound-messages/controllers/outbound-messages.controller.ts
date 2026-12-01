@@ -1,9 +1,11 @@
-import { Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post } from '@nestjs/common';
+import { Body, Controller, HttpCode, HttpStatus, Param, ParseUUIDPipe, Post } from '@nestjs/common';
 import { ApiBearerAuth, ApiOkResponse, ApiOperation, ApiParam, ApiTags } from '@nestjs/swagger';
 import { CoordinatorOnly } from '../../../../app/auth/decorators/index.js';
-import { ApiBadRequest, ApiConflict, ApiForbidden, ApiNotFound, ApiUnauthorized } from '../../../../shared/utils/swagger/index.js';
+import { ApiBadRequest, ApiBadRequests, ApiConflict, ApiForbidden, ApiNotFound, ApiUnauthorized } from '../../../../shared/utils/swagger/index.js';
 import { AuditAction } from '../../../audit/admin-audit-events/decorators/audit-action.decorator.js';
+import { RequeueOutboundMessagesDto } from '../dto/requeue-outbound-messages.dto.js';
 import { RequeuedOutboundMessageDto } from '../dto/requeued-outbound-message.dto.js';
+import { RequeuedOutboundMessagesBatchDto } from '../dto/requeued-outbound-messages-batch.dto.js';
 import { OutboundMessageRequeueService } from '../services/outbound-message-requeue.service.js';
 
 /**
@@ -15,6 +17,27 @@ import { OutboundMessageRequeueService } from '../services/outbound-message-requ
 @Controller('outbound-messages')
 export class OutboundMessagesController {
     constructor(private readonly requeueService: OutboundMessageRequeueService) {}
+
+    @Post('requeue')
+    @AuditAction('outbound_message.requeued', { entityIdParam: null, bodyFields: ['type', 'limit'], metadata: { operation: 'batch' } })
+    @HttpCode(HttpStatus.OK)
+    @CoordinatorOnly()
+    @ApiOperation({
+        summary: 'Requeue the outbound messages that gave up, in a batch (coordinator)',
+        description:
+            'Puts the oldest `failed` outbox messages back to `pending` (due now, attempts at 0), optionally only those of one `type`, up to `limit` (default 100, max 200). ' +
+            'Use it once the common cause of many failures is fixed (a topic created late, a role granted late) instead of requeuing them one by one. ' +
+            'Each message is the same one (same `messageId`, same payload, same creation date), exactly as in the individual requeue, so consumers never see a duplicate or a reverted state. ' +
+            'Oldest first, so the updates of one complaint go out in the order they were written. `remaining` says how many `failed` messages with the same filter are left: call again while it is above 0. ' +
+            'Nothing `failed` is not an error: it answers 200 with `requeued: 0`. If the cause was not fixed the messages give up again within seconds. The action is recorded in the administrative audit trail with the filter used.',
+    })
+    @ApiOkResponse({ type: RequeuedOutboundMessagesBatchDto, description: 'The messages of the batch are pending again (possibly none).' })
+    @ApiBadRequests({ validation: true, example: ['limit must not be greater than 200'] })
+    @ApiForbidden({ code: 'INSUFFICIENT_PERMISSIONS', message: 'You do not have permission.' })
+    @ApiUnauthorized({ code: 'INVALID_TOKEN', message: 'Invalid or expired token.' })
+    async requeueBatch(@Body() dto: RequeueOutboundMessagesDto): Promise<RequeuedOutboundMessagesBatchDto> {
+        return await this.requeueService.requeueBatch({ type: dto.type, limit: dto.limit });
+    }
 
     @Post(':messageId/requeue')
     @AuditAction('outbound_message.requeued', { entityIdParam: 'messageId' })

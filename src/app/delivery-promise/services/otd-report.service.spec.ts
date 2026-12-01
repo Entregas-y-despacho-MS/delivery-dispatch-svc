@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { FirstAttemptResult, buildFirstAttempt, tallyFirstAttempts } from '../domain/first-attempt.js';
 import { emptyPromiseOtdCounts, type PromiseOtdCounts } from '../domain/promise-otd-rule.js';
-import { OtdReportService } from './otd-report.service.js';
+import { OTD_KPI_CODE, OtdReportService } from './otd-report.service.js';
 
 const NOW = new Date('2026-11-20T15:00:00Z');
 const COUNTS = { eligible: 10, onTime: 8, invalidWindow: 1, excludedCancellations: 2, unreconstructableCancellations: 0, rescheduledPromise: 3 };
@@ -12,7 +12,8 @@ const FIRST_ATTEMPT = buildFirstAttempt(tallyFirstAttempts([FirstAttemptResult.O
 function service(counts = COUNTS, promiseCounts: PromiseOtdCounts = PROMISE_COUNTS) {
     const repository = { countPromiseCohort: vi.fn().mockResolvedValue(promiseCounts), countDeliveredAt: vi.fn().mockResolvedValue(counts) };
     const firstAttempts = { getFirstAttempt: vi.fn().mockResolvedValue(FIRST_ATTEMPT) };
-    return { service: new OtdReportService(repository as never, firstAttempts as never), repository, firstAttempts };
+    const rules = { evaluate: vi.fn().mockImplementation(async (code: string, params: Record<string, unknown>) => ({ code, status: 'on_target', ruleVersionId: 7, ...params })) };
+    return { service: new OtdReportService(repository as never, firstAttempts as never, rules as never), repository, firstAttempts, rules };
 }
 
 describe('OtdReportService.getPromiseOtd', () => {
@@ -101,5 +102,78 @@ describe('OtdReportService.getDeliveredAtOtd / getOtd', () => {
         const { service: svc, repository } = service();
         await expect(svc.getDeliveredAtOtd({ from: '2026-11-30', to: '2026-11-01' }, NOW)).rejects.toMatchObject({ response: { error: 'INVALID_DATE_RANGE' } });
         expect(repository.countDeliveredAt).not.toHaveBeenCalled();
+    });
+});
+
+describe('OtdReportService: status against the rule in force (ST-388.2 c)', () => {
+    it('judges the OTD by cohort with its value and sample, on the last day of a closed period', async () => {
+        const { service: svc, rules } = service();
+
+        const report = await svc.getPromiseOtd({ from: '2026-11-01', to: '2026-11-10', zoneId: 3 }, NOW);
+
+        expect(rules.evaluate).toHaveBeenCalledWith(OTD_KPI_CODE, { date: '2026-11-10', zoneId: 3, value: 80, sample: 10, unavailableReason: undefined });
+        expect(report).toMatchObject({ kpiCode: 'delivery_promise_compliance', filtered: false, ruleVersionId: 7, evaluation: { status: 'on_target', ruleVersionId: 7 } });
+    });
+
+    it('judges a running period on today in Bolivia, never on a day that has not happened', async () => {
+        const { service: svc, rules } = service();
+
+        await svc.getPromiseOtd({ from: '2026-11-01', to: '2026-11-30' }, NOW);
+
+        expect(rules.evaluate).toHaveBeenCalledWith(OTD_KPI_CODE, expect.objectContaining({ date: '2026-11-20' }));
+    });
+
+    it('a history that cannot be rebuilt is N/D with its cause, not a verdict on a made-up figure', async () => {
+        const { service: svc, rules } = service(COUNTS, { ...PROMISE_COUNTS, unmeasurable: 4 });
+
+        await svc.getPromiseOtd({ from: '2026-11-01', to: '2026-11-10' }, NOW);
+
+        expect(rules.evaluate).toHaveBeenCalledWith(OTD_KPI_CODE, expect.objectContaining({ value: undefined, unavailableReason: 'history_coverage_incomplete' }));
+    });
+
+    it('an empty cohort is "no cases" (Sin datos), not an N/D cause', async () => {
+        const { service: svc, rules } = service(COUNTS, emptyPromiseOtdCounts());
+
+        await svc.getPromiseOtd({ from: '2026-11-01', to: '2026-11-10' }, NOW);
+
+        expect(rules.evaluate).toHaveBeenCalledWith(OTD_KPI_CODE, expect.objectContaining({ value: undefined, sample: 0, unavailableReason: undefined }));
+    });
+
+    it.each([[{ serviceLevelId: 2 }], [{ status: 'delivered' }], [{ serviceLevelId: 2, status: 'delivered' }]])(
+        'a cut by %j is shown and not judged: it is not the indicator', async (cut) => {
+            const { service: svc, rules } = service();
+
+            const report = await svc.getPromiseOtd({ from: '2026-11-01', to: '2026-11-10', ...cut }, NOW);
+
+            expect(rules.evaluate).not.toHaveBeenCalled();
+            expect(report).toMatchObject({ kpiCode: 'delivery_promise_compliance', filtered: true, evaluation: null, ruleVersionId: null });
+        },
+    );
+
+    it('a zone filter is not a cut: it asks for the rule of that zone', async () => {
+        const { service: svc, rules } = service();
+
+        const report = await svc.getPromiseOtd({ from: '2026-11-01', to: '2026-11-10', zoneId: 5 }, NOW);
+
+        expect(rules.evaluate).toHaveBeenCalledWith(OTD_KPI_CODE, expect.objectContaining({ zoneId: 5 }));
+        expect(report.filtered).toBe(false);
+    });
+
+    it('with no rule in force the report still answers, with the status the rules service gives (Informativo)', async () => {
+        const { service: svc, rules } = service();
+        rules.evaluate.mockResolvedValueOnce({ code: OTD_KPI_CODE, status: 'informative', ruleVersionId: null });
+
+        const report = await svc.getPromiseOtd({ from: '2026-11-01', to: '2026-11-10' }, NOW);
+
+        expect(report).toMatchObject({ evaluation: { status: 'informative' }, ruleVersionId: null });
+    });
+
+    it('the historic punctuality of ES-54 is another rate: no indicator, no rule, no verdict', async () => {
+        const { service: svc, rules } = service();
+
+        const report = await svc.getDeliveredAtOtd({ from: '2026-11-01', to: '2026-11-10' }, NOW);
+
+        expect(rules.evaluate).not.toHaveBeenCalled();
+        expect(report).toMatchObject({ kpiCode: null, filtered: false, evaluation: null, ruleVersionId: null });
     });
 });

@@ -250,7 +250,11 @@ describe('GET /dispatches/:id/detail (e2e, ST-56.2)', () => {
             expect(ok.headers['cache-control']).toContain('no-store');
 
             expect((await http().get(url.pathname)).status).toBe(404);
-            expect((await http().get(signed.replace(/sig=./, 'sig=0'))).status).toBe(404);
+            // El primer carácter de la firma se cambia por uno distinto del actual: con 'sig=0' fijo la URL no
+            // cambiaba 1 de cada 16 corridas (firma que ya empezaba en 0) y respondía 200.
+            const tampered = signed.replace(/sig=(.)/, (_m, c: string) => `sig=${c === '0' ? '1' : '0'}`);
+            expect(tampered).not.toBe(signed);
+            expect((await http().get(tampered)).status).toBe(404);
             expect((await http().get(signed.replace(/exp=\d+/, 'exp=1'))).status).toBe(404);
             expect((await http().get(`/${prefix}/uploads/${randomUUID()}.jpg${url.search}`)).status).toBe(404);
         });

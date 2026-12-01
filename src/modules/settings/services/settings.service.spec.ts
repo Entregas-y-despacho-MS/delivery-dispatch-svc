@@ -159,6 +159,17 @@ describe('SettingsService', () => {
         await expect(service.getNumber('session_inactivity_minutes', 5)).resolves.toBe(30);
     });
 
+    it('forces its snapshot into the cache only when it is the write of an update, never for a refresh or a read', async () => {
+        const { service, cache } = build();
+        const setIfNewer = vi.spyOn(cache, 'setIfNewer');
+
+        await service.refresh();
+        expect(setIfNewer).toHaveBeenLastCalledWith(SETTINGS_CACHE_KEY, expect.any(Number), expect.any(String), { always: false });
+
+        await service.applyUpdates(SettingDto, { password_require_symbol: 'false' });
+        expect(setIfNewer).toHaveBeenLastCalledWith(SETTINGS_CACHE_KEY, expect.any(Number), expect.any(String), { always: true });
+    });
+
     it('does not expose or allow changing the internal version setting', async () => {
         const { service } = build();
 

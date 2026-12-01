@@ -1,5 +1,6 @@
 import { ApiExtraModels, ApiProperty, getSchemaPath } from '@nestjs/swagger';
 import { OtdBasis } from '../domain/otd-basis.js';
+import { KpiEvaluationDto } from '../../kpi-rules/dto/kpi-rules-response.dto.js';
 
 export class AppliedFiltersDto {
     @ApiProperty({ type: 'integer', nullable: true, description: 'Zone filter that was applied; null when none' })
@@ -134,7 +135,7 @@ export class PromiseOtdDetailDto {
     unmeasurableCount!: number;
 }
 
-@ApiExtraModels(OtdNdDto, PromiseOtdDetailDto)
+@ApiExtraModels(OtdNdDto, PromiseOtdDetailDto, KpiEvaluationDto)
 export class OtdReportDto {
     @ApiProperty({ type: String, example: 'otd-promise-v1', description: 'Version of the rule that produced the figure (cohort, classification and N/D conditions). Store it with the figure to compare later ones with the same rule' })
     ruleVersion!: string;
@@ -174,4 +175,16 @@ export class OtdReportDto {
 
     @ApiProperty({ type: Boolean, description: 'true when the filters leave nothing to measure (denominator 0 and nothing excluded): the screen shows "Sin datos"' })
     empty!: boolean;
+
+    @ApiProperty({ type: String, nullable: true, example: 'delivery_promise_compliance', description: 'Code of the indicator of ES-388 this figure is (`GET /kpi-rules/:code/history`). Only with `basis=promise`; null with `basis=deliveredAt`, which is the historic punctuality of ES-54, another rate with no rule' })
+    kpiCode!: string | null;
+
+    @ApiProperty({ type: Boolean, description: 'true when a service-level or status filter narrowed the cohort: a cut is not the indicator, so `evaluation` is null. A zone filter does not count: the rule of that zone applies' })
+    filtered!: boolean;
+
+    @ApiProperty({ allOf: [{ $ref: getSchemaPath(KpiEvaluationDto) }], nullable: true, description: 'Semantic status against the rule in force on the last day of the period (today when the period is still running; the rule of the zone when `zoneId` is given). null with `basis=deliveredAt` or when the cohort was filtered by service level or status' })
+    evaluation!: KpiEvaluationDto | null;
+
+    @ApiProperty({ type: 'integer', nullable: true, description: 'Version of the rule that produced the status; null with no rule or no evaluation. The same version the web and the export show' })
+    ruleVersionId!: number | null;
 }
