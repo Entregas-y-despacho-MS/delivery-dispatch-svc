@@ -1,6 +1,6 @@
 // Contract for file storage — provider-agnostic.
 // Consumers inject StoragePort, never the concrete adapter.
-// Swapping local disk to Cloudinary only requires changing STORAGE_PROVIDER.
+// Swapping local disk for Cloudinary or S3 only requires changing STORAGE_PROVIDER.
 export interface UploadOptions {
     buffer:    Buffer;
     filename:  string;

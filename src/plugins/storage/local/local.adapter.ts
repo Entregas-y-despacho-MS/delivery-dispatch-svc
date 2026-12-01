@@ -5,17 +5,7 @@ import { createHmac, randomUUID, timingSafeEqual } from 'node:crypto';
 import { AccessUrlResult, StoragePort, UploadOptions, UploadResult } from '../storage.port.js';
 import { LocalStorageConfig } from './local.config.js';
 import { StorageUploadException } from '../exceptions/index.js';
-
-const EXTENSION_BY_MIME: Record<string, string> = {
-    'image/jpeg': 'jpg',
-    'image/png':  'png',
-    'image/webp': 'webp',
-    'image/heic': 'heic',
-    'image/heif': 'heif',
-};
-
-// Names this adapter generates (uuid + optional extension) — anything else is never read from disk.
-const STORED_NAME = /^[0-9a-f-]{36}(\.[a-z0-9]{1,5})?$/;
+import { EXTENSION_BY_MIME, STORED_NAME } from '../stored-name.js';
 
 // Writes to disk under LocalStorageConfig.uploadsDir — dev only, most cloud hosts wipe local disk on
 // restart/redeploy. Use `cloudinary` there. Files are NOT served statically: they are read through

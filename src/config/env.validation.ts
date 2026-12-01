@@ -107,7 +107,12 @@ export const envValidation = Joi.object({
     PUPPETEER_NO_SANDBOX: Joi.boolean().default(true),
 
     // -- Plugin: storage --------------------------------------------------------
-    STORAGE_PROVIDER:      Joi.string().valid('local', 'cloudinary').default('local'),
+    STORAGE_PROVIDER:      Joi.string().valid('local', 'cloudinary', 's3').default('local'),
+    // Required with STORAGE_PROVIDER=s3. Credentials are not configured here: the SDK uses the EC2 instance role.
+    /* oxlint-disable unicorn/no-thenable -- `then`/`otherwise` are Joi's own conditional keys */
+    S3_BUCKET:             Joi.string().when('STORAGE_PROVIDER', { is: 's3', then: Joi.required(), otherwise: Joi.optional().allow('') }),
+    AWS_REGION:            Joi.string().when('STORAGE_PROVIDER', { is: 's3', then: Joi.required(), otherwise: Joi.optional().allow('') }),
+    /* oxlint-enable unicorn/no-thenable */
     UPLOADS_DIR:           Joi.string().default('uploads'),
     PUBLIC_URL:            Joi.string().default('http://localhost:3000'),
     PUBLIC_WEB_URL:        Joi.string().uri().default('http://localhost:5173'),

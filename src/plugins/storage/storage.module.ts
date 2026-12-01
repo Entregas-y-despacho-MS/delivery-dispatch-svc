@@ -1,8 +1,9 @@
 import { DynamicModule, Global, Module } from '@nestjs/common';
 import { LocalStorageModule } from './local/local.module.js';
 import { CloudinaryStorageModule } from './cloudinary/cloudinary.module.js';
+import { S3StorageModule } from './s3/s3.module.js';
 
-export type StorageProvider = 'local' | 'cloudinary';
+export type StorageProvider = 'local' | 'cloudinary' | 's3';
 
 /**
  * Port & Adapter facade for file storage.
@@ -18,7 +19,8 @@ export class StorageModule {
         const chosen: StorageProvider =
             provider ?? ((process.env.STORAGE_PROVIDER as StorageProvider) || 'local');
 
-        const adapterModule = chosen === 'cloudinary' ? CloudinaryStorageModule : LocalStorageModule;
+        const adapterModule = { local: LocalStorageModule, cloudinary: CloudinaryStorageModule, s3: S3StorageModule }[chosen]
+            ?? LocalStorageModule;
 
         return {
             module:  StorageModule,
