@@ -7,6 +7,7 @@ import { Test, TestingModule } from '@nestjs/testing';
 import { INestApplication, ValidationPipe } from '@nestjs/common';
 import request from 'supertest';
 import { DataSource } from 'typeorm';
+import { v7 as uuidv7 } from 'uuid';
 import { AppModule } from '../src/app.module.js';
 import { AppConfig } from '../src/config/services/app.config.js';
 import { HttpExceptionFilter } from '../src/shared/filters/index.js';
@@ -185,7 +186,8 @@ describe('Órdenes de recojo (e2e, ST-81.2)', () => {
             }, async (manager) => {
                 // Before the dispatches: ON DELETE SET NULL on an applied receipt would break its dispatch/status CHECK.
                 await manager.query(`DELETE FROM warehouse_receipts WHERE receipt_id = ANY($1::text[])`, [receiptIds]);
-                await manager.query(`DELETE FROM outbound_messages WHERE payload->'data'->>'salesOrderId' LIKE $1`, [`${prefix}%`]);
+                await manager.query(`DELETE FROM outbound_messages WHERE payload->'data'->>'salesOrderId' LIKE $1 OR payload->'data'->>'rmaId' LIKE $1`, [`${prefix}%`]);
+                await manager.query(`DELETE FROM delivery_complaint_cases WHERE rma_id LIKE $1`, [`${prefix}%`]);
                 await manager.query(`DELETE FROM dispatches WHERE source_order_ref LIKE $1 OR source_order_ref = ANY($2::text[])`, [`${prefix}%`, manualRefs]);
                 if (batchIds.length) await manager.query(`DELETE FROM route_batches WHERE route_batch_id = ANY($1::int[])`, [batchIds]);
                 await manager.query(`DELETE FROM warehouses WHERE name LIKE $1`, [`${prefix}%`]);
@@ -624,6 +626,87 @@ describe('Órdenes de recojo (e2e, ST-81.2)', () => {
             const res = await list('status=&origin=&from=&to=&limit=1');
 
             expect(res.status).toBe(200);
+        });
+    });
+
+    // ---------------------------------------------------------------------------------------------------------
+    describe('POST /pickup-orders/:id/cancel-request (ST-308.4)', () => {
+        const ask = (id: number | string, body: object = { reason: 'El cliente desistió de la devolución' }, role = 'coordinator') =>
+            request(app.getHttpServer()).post(url(`/${id}/cancel-request`)).set(auth(role)).send(body);
+
+        it('sin token → 401; admin, supervisor y repartidor → 403', async () => {
+            const id = await insert({ status: 'pickup_scheduled', origin: 'rma' });
+            expect((await request(app.getHttpServer()).post(url(`/${id}/cancel-request`)).send({ reason: 'x' })).status).toBe(401);
+            for (const role of ['admin', 'supervisor', 'driver']) {
+                expect((await ask(id, { reason: 'x' }, role)).status, role).toBe(403);
+            }
+        });
+
+        it('un recojo registrado a mano no tiene RMA aprobado: 409 RMA_CANCELLATION_NOT_REQUESTABLE y no cambia nada', async () => {
+            const id = await insert({ status: 'pickup_scheduled' });
+
+            const res = await ask(id);
+
+            expect(res.status, JSON.stringify(res.body)).toBe(409);
+            expect(res.body.error).toBe('RMA_CANCELLATION_NOT_REQUESTABLE');
+            expect((await dispatchRow(id)).status).toBe('pickup_scheduled');
+        });
+
+        it('un RMA sin reclamo tampoco se pide a Inventarios: 409, y el recojo se cancela directo con PATCH', async () => {
+            const id = await insert({ status: 'pickup_scheduled', origin: 'rma' });
+
+            expect((await ask(id)).body.error).toBe('RMA_CANCELLATION_NOT_REQUESTABLE');
+            expect((await cancel(id)).status).toBe(200);
+        });
+
+        /** The claim of the RMA of a pickup, as ES-45 leaves it once Inventory approved it (a delivery that was claimed, plus the case). */
+        const approveRma = async (pickupId: number): Promise<void> => {
+            const { source_order_ref: rmaId } = await dispatchRow(pickupId);
+            const claimed = await insert({ status: 'delivered', type: 'delivery' });
+            await dataSource.query(
+                `INSERT INTO delivery_complaint_cases (
+                    message_id, source, crm_case_id, case_version, dispatch_id, reason_code, affected_items, opened_at,
+                    investigation_status, assigned_user_id, assigned_at, investigation_started_at, verdict, decision_reason,
+                    decided_by_user_id, decided_at, authorization_request_id, rma_id, authorization_status, authorization_decided_at
+                 ) VALUES (gen_random_uuid(), 'crm', $1, 2, $2, 'DAMAGED_ITEM', '[{"itemCode":"SKU-1","quantity":1}]'::jsonb, NOW(),
+                    'decided', $3, NOW(), NOW(), 'request_RMA', 'confirmed damage', $3, NOW(), $4, $5, 'approved', NOW())`,
+                [`CRM-${prefix}-${pickupId}`, claimed, userIds.coordinator, uuidv7(), rmaId],
+            );
+        };
+
+        it.each(['incident', 'not_delivered', 'out_for_delivery'])('un recojo %s con RMA aprobado sí se puede pedir cancelar: queda cancel_pending y sin cambiar de estado', async (status) => {
+            const id = await insert({ status, origin: 'rma' });
+            await approveRma(id);
+
+            const res = await ask(id);
+
+            expect(res.status, JSON.stringify(res.body)).toBe(200);
+            expect(res.body).toMatchObject({ dispatchId: id, cancellationStatus: 'cancel_pending', pickupStatus: status, alreadyRequested: false });
+            expect((await dispatchRow(id)).status).toBe(status);
+            const queued = await dataSource.query(`SELECT 1 FROM outbound_messages WHERE type = 'dispatch.return_authorization.cancel_requested' AND payload->'data'->>'pickupDispatchId' = $1`, [String(id)]);
+            expect(queued).toHaveLength(1);
+        });
+
+        it('con el repartidor ya en la puerta o con lo recogido (in_transit, picked_up_in_transit) no se pide: 409 DISPATCH_CANCEL_NOT_ALLOWED y no publica nada', async () => {
+            for (const status of ['in_transit', 'picked_up_in_transit']) {
+                const id = await insert({ status, origin: 'rma' });
+                await approveRma(id);
+
+                const res = await ask(id);
+
+                expect(res.status, status).toBe(409);
+                expect(res.body.error).toBe('DISPATCH_CANCEL_NOT_ALLOWED');
+                const queued = await dataSource.query(`SELECT 1 FROM outbound_messages WHERE type = 'dispatch.return_authorization.cancel_requested' AND payload->'data'->>'pickupDispatchId' = $1`, [String(id)]);
+                expect(queued).toHaveLength(0);
+            }
+        });
+
+        it('sin causal → 400; id inexistente → 404; id no numérico → 400', async () => {
+            const id = await insert({ status: 'pickup_scheduled', origin: 'rma' });
+
+            expect((await ask(id, { reason: '   ' })).status).toBe(400);
+            expect((await ask(2147483000)).status).toBe(404);
+            expect((await ask('abc')).status).toBe(400);
         });
     });
 });

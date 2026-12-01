@@ -19,7 +19,7 @@ const data: RmaPickupRequestedData = {
 };
 
 describe('PickupOrderService', () => {
-    const service = new PickupOrderService();
+    const service = new PickupOrderService(undefined as never);
 
     it('rejects an unknown warehouse before writing anything', async () => {
         const query = vi.fn().mockResolvedValueOnce([]); // warehouse lookup: not found

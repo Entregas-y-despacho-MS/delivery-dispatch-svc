@@ -19,14 +19,17 @@ import { RouteBatchCotejoResolutionService } from './services/route-batch-cotejo
 import { CotejoResolutionController } from './controllers/cotejo-resolution.controller.js';
 import { PlanningAlertsService } from '../../../app/planning/services/planning-alerts.service.js';
 import { OutboundMessagesModule } from '../../messaging/outbound-messages/outbound-messages.module.js';
+import { ComplaintCasesModule } from '../complaint-cases/complaint-cases.module.js';
+import { ReturnPickupPublicationModule } from '../return-pickup-publication/return-pickup-publication.module.js';
 import { PromiseFirmingModule } from '../../../app/promise-firming/promise-firming.module.js';
 import { DispatchRescheduleModule } from '../../../app/dispatch-reschedule/dispatch-reschedule.module.js';
 import { RouteBatchReassignmentService } from './services/route-batch-reassignment.service.js';
 import { ReassignmentTargetsService } from './services/reassignment-targets.service.js';
+import { RouteManifestsModule } from '../route-manifests/route-manifests.module.js';
 
 // Reviewer assignment (ST-50.4, D-42). The batch planner (ST-50.2) calls RouteBatchReviewerService.assignReviewer.
 @Module({
-  imports: [TypeOrmModule.forFeature([RouteBatch, RouteBatchEvent]), OutboundMessagesModule, PromiseFirmingModule, DispatchRescheduleModule],
+  imports: [TypeOrmModule.forFeature([RouteBatch, RouteBatchEvent]), OutboundMessagesModule, PromiseFirmingModule, DispatchRescheduleModule, RouteManifestsModule, ComplaintCasesModule, ReturnPickupPublicationModule],
   controllers: [RouteBatchesController, CotejoResolutionController],
   providers: [
     RouteBatchReviewerService,

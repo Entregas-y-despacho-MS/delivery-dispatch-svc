@@ -2,7 +2,7 @@ import { resolve } from 'node:path';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { buildScenario, loadScenario } from '../../../../test/simulator/scenarios.js';
-import { MemoryPickupOrderService, MemoryRmaSyncStateAdapter } from '../../../../test/simulator/memory-rma-pickup.js';
+import { MemoryPickupOrderService, MemoryRmaAuthorizationService, MemoryRmaSyncStateAdapter } from '../../../../test/simulator/memory-rma-pickup.js';
 import { DispatchEventsSocketListener } from '../../../app/dispatch-events/dispatch-events.socket-listener.js';
 import { DISPATCH_STATUS_CHANGED_EVENT } from '../../../app/dispatch-status/dispatch-status-changed.event.js';
 import { MessageValidator } from '../../../plugins/messaging/envelope/message-validator.js';
@@ -46,7 +46,7 @@ function wire() {
     events.on(DISPATCH_STATUS_CHANGED_EVENT, (event) => void listener.forwardStatusChanged(event));
     events.on('integration.message_rejected', (event) => listener.forwardMessageRejected(event));
 
-    const consumer = new RmaPickupConsumer(bus, transaction, syncStates, pickups, events);
+    const consumer = new RmaPickupConsumer(bus, transaction, syncStates, pickups, events, new MemoryRmaAuthorizationService());
     return { bus, log, rejection, pickups, syncStates, socket, consumer };
 }
 

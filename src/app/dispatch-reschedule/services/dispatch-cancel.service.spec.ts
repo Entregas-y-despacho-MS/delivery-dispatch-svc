@@ -1,14 +1,17 @@
 import { describe, expect, it, vi } from 'vitest';
 import { DISPATCH_STATUS_CHANGED_EVENT } from '../../dispatch-status/dispatch-status-changed.event.js';
-import { DispatchCancelNotAllowedException, DispatchTypeNotSupportedException } from '../exceptions/index.js';
+import { DispatchCancelNotAllowedException, DispatchTypeNotSupportedException, RmaCancellationRequiresInventoryException } from '../exceptions/index.js';
 import { COORDINATOR_CANCELLED_REASON_CODE, DispatchCancelService } from './dispatch-cancel.service.js';
+
+const orderEvents = { recordForDispatch: vi.fn(), record: vi.fn() };
 
 const NOW = new Date('2026-11-03T15:00:00.000Z');
 const batch = { id: 9, status: 'provisional', version: 3, stops: [] };
 
 function build(opts: { status: string; type?: string; batch?: typeof batch | null; version?: number }) {
     const manager = {
-        query: vi.fn().mockResolvedValue([[{ version: opts.version ?? 4, updated_at: NOW }], 1]),
+        // A pickup is checked against the complaint cases first (ST-308.4): none of these has an approved RMA.
+        query: vi.fn(async (sql: string) => (sql.includes('delivery_complaint_cases') ? [] : [[{ version: opts.version ?? 4, updated_at: NOW }], 1])),
     };
     const dataSource = { transaction: vi.fn(async (work: (m: unknown) => unknown) => await work(manager)) };
     const dispatch = { id: 5, status: opts.status, type: opts.type ?? 'delivery', version: 2 };
@@ -20,8 +23,9 @@ function build(opts: { status: string; type?: string; batch?: typeof batch | nul
         leave: vi.fn().mockResolvedValue({ batchId: 9, batchStatusBefore: 'provisional', batchStatusAfter: 'provisional', batchVersion: 4, dispatchVersion: 3, cancelled: false, closed: false, shiftedDispatchIds: [] }),
     };
     const events = { emit: vi.fn() };
-    const service = new DispatchCancelService(dataSource as never, locks as never, publication as never, dispatchEvents as never, closing as never, batchExit as never, events as never);
-    return { service, manager, publication, dispatchEvents, closing, batchExit, events };
+    const returnPickups = { publishStatus: vi.fn().mockResolvedValue(1) };
+    const service = new DispatchCancelService(dataSource as never, locks as never, publication as never, dispatchEvents as never, closing as never, batchExit as never, events as never, orderEvents as never, returnPickups as never);
+    return { service, manager, publication, dispatchEvents, closing, batchExit, events, returnPickups };
 }
 
 const dto = { reason: 'Cliente desistió' };
@@ -74,6 +78,27 @@ describe('DispatchCancelService', () => {
 
         expect(batchExit.leave).not.toHaveBeenCalled();
         expect(result).toMatchObject({ routeBatchId: 9, routeBatchClosed: true });
+        expect(orderEvents.recordForDispatch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: 'dispatch.cancelled', newStatus: 'cancelled', routeBatchId: expect.any(Number) }), expect.anything());
+    });
+
+    it.each(['confirmed', 'pending_final_review'])('assigned en un lote %s que todavía no salió: sale del lote antes de cancelarse', async (status) => {
+        const { service, batchExit, closing } = build({ status: 'assigned', batch: { ...batch, status } });
+        batchExit.leave.mockResolvedValue({ batchId: 9, batchStatusBefore: status, batchStatusAfter: status, batchVersion: 4, dispatchVersion: 3, cancelled: false, closed: false, shiftedDispatchIds: [] });
+
+        const result = await service.cancel(5, dto, 7, {}, NOW);
+
+        expect(batchExit.leave).toHaveBeenCalledWith(expect.anything(), { ...batch, status }, 5, expect.objectContaining({ actorUserId: 7, reason: dto.reason }));
+        expect(closing.closeIfComplete).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ routeBatchId: null, previousStatus: 'assigned', status: 'cancelled' });
+    });
+
+    it.each(['closed', 'cancelled'])('assigned en un lote %s: el lote es historia y el despacho no sale de él', async (status) => {
+        const { service, batchExit } = build({ status: 'assigned', batch: { ...batch, status } });
+
+        const result = await service.cancel(5, dto, 7, {}, NOW);
+
+        expect(batchExit.leave).not.toHaveBeenCalled();
+        expect(result).toMatchObject({ routeBatchId: 9 });
     });
 
     it.each(['out_for_delivery', 'in_transit', 'delivered', 'incident', 'not_delivered', 'rescheduled', 'returned', 'cancelled'])('%s → DISPATCH_CANCEL_NOT_ALLOWED sin escribir nada', async (status) => {
@@ -136,7 +161,30 @@ describe('DispatchCancelService', () => {
             expect(error).toBeInstanceOf(DispatchCancelNotAllowedException);
             expect((error as DispatchCancelNotAllowedException).message).toContain('pickup_scheduled or in_planning');
             expect(publication.publish).not.toHaveBeenCalled();
-            expect(manager.query).not.toHaveBeenCalled();
+            // The only query is the read of the complaint cases (ST-308.4): nothing is written.
+            expect(manager.query.mock.calls.every(([sql]) => String(sql).includes('delivery_complaint_cases'))).toBe(true);
+        });
+
+        it('an RMA that Inventory approved for a complaint cannot be cancelled by the coordinator: it must ask Inventory', async () => {
+            const { service, publication, manager, returnPickups, batchExit } = build({ status: 'pickup_scheduled', type: pickup.type });
+            manager.query.mockImplementation((async (sql: string) => (String(sql).includes('delivery_complaint_cases') ? [{ '?column?': 1 }] : [[{ version: 4, updated_at: NOW }], 1])) as never);
+
+            await expect(service.cancel(5, dto, 7, pickup, NOW)).rejects.toBeInstanceOf(RmaCancellationRequiresInventoryException);
+
+            expect(publication.publish).not.toHaveBeenCalled();
+            expect(returnPickups.publishStatus).not.toHaveBeenCalled();
+            expect(batchExit.leave).not.toHaveBeenCalled();
+            const [check] = manager.query.mock.calls;
+            expect(String(check[0])).toContain('FOR SHARE');
+        });
+
+        it('a manual pickup or an RMA without a case is cancelled as before and Inventory is told in its own topic', async () => {
+            const { service, publication, returnPickups } = build({ status: 'pickup_scheduled', type: pickup.type });
+
+            await service.cancel(5, dto, 7, pickup, NOW);
+
+            expect(returnPickups.publishStatus).toHaveBeenCalledWith(expect.anything(), { pickupDispatchId: 5, status: 'cancelled', changedAt: NOW, reasonCode: 'COORD_CANCELLED' });
+            expect(publication.publish).not.toHaveBeenCalled(); // the generic topic is still only for deliveries
         });
 
         it('una entrega en el endpoint de recojos → DISPATCH_TYPE_NOT_SUPPORTED', async () => {

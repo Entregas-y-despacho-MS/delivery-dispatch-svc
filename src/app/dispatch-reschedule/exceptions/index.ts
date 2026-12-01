@@ -7,3 +7,4 @@ export * from './dispatch-type-not-supported.exception.js';
 export * from './invalid-reschedule-window.exception.js';
 export * from './reschedule-attempts-limit-reached.exception.js';
 export * from './reschedule-reason-invalid.exception.js';
+export * from './rma-cancellation.exceptions.js';

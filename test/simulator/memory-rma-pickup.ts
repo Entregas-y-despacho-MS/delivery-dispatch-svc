@@ -1,6 +1,8 @@
 import type { RmaPickupRequestedData } from '../../src/modules/messaging/rma-pickup-intake/domain/rma-pickup-message.types.js';
 import { RmaSyncStatePort, type RmaSyncState } from '../../src/modules/messaging/rma-pickup-intake/ports/rma-sync-state.port.js';
-import { MANUAL_SOURCE_REF_PREFIX, PickupOrderService } from '../../src/modules/messaging/rma-pickup-intake/services/pickup-order.service.js';
+import { MANUAL_SOURCE_REF_PREFIX, PickupOrderService, type RmaPickupOutcome } from '../../src/modules/messaging/rma-pickup-intake/services/pickup-order.service.js';
+import { RmaAuthorizationService } from '../../src/modules/messaging/rma-pickup-intake/services/rma-authorization.service.js';
+import type { TransactionOptions } from '../../src/plugins/messaging/inbound-message-transaction.port.js';
 import { RejectedMessageException } from '../../src/plugins/messaging/exceptions/rejected-message.exception.js';
 import type { MemoryTransactionParticipant } from '../../src/plugins/messaging/memory/memory-inbound-message-transaction.adapter.js';
 
@@ -54,7 +56,7 @@ export class MemoryPickupOrderService extends PickupOrderService implements Memo
     records: MemoryPickupRecord[] = [];
 
     constructor(private readonly knownWarehouses: Set<string>) {
-        super();
+        super(undefined as never); // the in-memory circuit never cancels a stop: there is no DispatchCancelService behind it
     }
 
     async createFromRma(
@@ -91,11 +93,43 @@ export class MemoryPickupOrderService extends PickupOrderService implements Memo
         return { dispatchId, status };
     }
 
+    /** Same decision as the SQL one for the stops this double can hold: the single stop of the RMA is created, then updated. */
+    async applyFromRma(data: RmaPickupRequestedData, options: TransactionOptions = {}): Promise<RmaPickupOutcome> {
+        const existing = this.records.find((record) => record.rmaId === data.rmaId);
+        if (!existing) return { kind: 'created', ...(await this.createFromRma(data)) };
+        const previousStatus = existing.status;
+        existing.status = data.pickupAddress.location ? 'pickup_scheduled' : 'address_review';
+        existing.address = data.pickupAddress.line;
+        existing.hasCoordinates = data.pickupAddress.location !== undefined;
+        existing.contactName = data.contact.name;
+        existing.returnReason = data.returnReason;
+        existing.warehouseCode = data.warehouseId;
+        existing.estimatedBoxes = data.packages?.length ?? existing.estimatedBoxes;
+        existing.preferredPickupDate = data.preferredPickupDate ?? null;
+        existing.recordVersion = data.recordVersion;
+        void options;
+        return { kind: 'updated', dispatchId: existing.dispatchId, status: existing.status, previousStatus, version: 0 };
+    }
+
     snapshot(): MemoryPickupRecord[] {
         return structuredClone(this.records);
     }
 
     restore(snapshot: MemoryPickupRecord[]): void {
         this.records = snapshot;
+    }
+}
+
+/**
+ * The simulator and the in-memory circuit have no complaint cases: an approval is never correlated with one, so a message
+ * flows as the RMA flows that did not start from a complaint. The SQL (`RmaAuthorizationService`) has its own specs.
+ */
+export class MemoryRmaAuthorizationService extends RmaAuthorizationService {
+    constructor() {
+        super(undefined as never);
+    }
+
+    override async correlateApproval(): Promise<null> {
+        return null;
     }
 }

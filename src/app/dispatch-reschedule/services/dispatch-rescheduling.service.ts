@@ -3,6 +3,8 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { DispatchEventsService } from '../../../modules/dispatch/dispatch-events/services/dispatch-events.service.js';
+import { OrderDispatchEventsService } from '../../../modules/audit/order-dispatch-events/services/order-dispatch-events.service.js';
+import { ORDER_DISPATCH_ACTIONS } from '../../../modules/audit/order-dispatch-events/domain/order-dispatch-event-actions.js';
 import { SettingsService } from '../../../modules/settings/services/settings.service.js';
 import { DispatchStatusEnum } from '../../../shared/enums/dispatch-status.enum.js';
 import { DISPATCH_STATUS_CHANGED_EVENT, type DispatchStatusChangedEvent } from '../../dispatch-status/dispatch-status-changed.event.js';
@@ -22,6 +24,7 @@ import {
 import { BatchExitService } from './batch-exit.service.js';
 import { DeliveryAttemptsService } from './delivery-attempts.service.js';
 import { DispatchLockService } from './dispatch-lock.service.js';
+import { keepReplacedPromise, recordPromise } from '../../../modules/dispatch/dispatch-promise-events/dispatch-promise-history.js';
 
 const WINDOW_MESSAGES: Record<RescheduleWindowProblem, string> = {
     'past-date': 'The agreed date cannot be before today.',
@@ -59,6 +62,7 @@ export class DispatchReschedulingService {
         private readonly dispatchEvents: DispatchEventsService,
         private readonly settings: SettingsService,
         private readonly events: EventEmitter2,
+        private readonly orderEvents: OrderDispatchEventsService,
     ) {}
 
     async reschedule(dispatchId: number, dto: RescheduleDispatchDto, userId: number, now: Date = new Date()): Promise<RescheduleDispatchResultDto> {
@@ -131,6 +135,8 @@ export class DispatchReschedulingService {
             batchMetadata = { fromBatchId: exit.batchId, batchStatusBefore: exit.batchStatusBefore, batchStatusAfter: exit.batchStatusAfter, batchVersion: exit.batchVersion };
         }
 
+        await keepReplacedPromise(manager, dispatchId);
+
         // `closed_at` stays NULL: `rescheduled` is not terminal and the trigger clears it. A pending change request
         // of the customer is resolved by this rescheduling (the comment of CustomerResponseService).
         const [updatedRows]: [{ version: number; updated_at: Date }[], number] = await manager.query(
@@ -144,6 +150,7 @@ export class DispatchReschedulingService {
             [dispatchId, DispatchStatusEnum.RESCHEDULED, slot.windowStart, slot.windowEnd, bumpVersion],
         );
         const updated = updatedRows[0];
+        await recordPromise(manager, { dispatchId, source: 'coordinator_reschedule', requestedBy: 'coordinator', actorUserId: userId, rescheduleId });
 
         await this.dispatchEvents.create({
             dispatchId,
@@ -169,6 +176,15 @@ export class DispatchReschedulingService {
                 instructions: dto.instructions ?? null,
                 ...batchMetadata,
             },
+        }, { manager });
+        await this.orderEvents.recordForDispatch(dispatchId, {
+            actor: { id: userId },
+            action: ORDER_DISPATCH_ACTIONS.RESCHEDULED,
+            // The dispatch already left its batch (route_batch_id is NULL now): the history keeps the one it left.
+            routeBatchId: batch?.id ?? null,
+            previousStatus: dispatch.status,
+            newStatus: DispatchStatusEnum.RESCHEDULED,
+            detail: { rescheduleId, reasonCode: dto.reasonCode, attemptsUsed: attempts.used },
         }, { manager });
 
         return {

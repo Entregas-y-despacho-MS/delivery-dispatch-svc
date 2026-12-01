@@ -9,6 +9,8 @@ import {
     OUTBOX_RETRY_DELAYS_MS,
     OutboxPublisherConfig,
 } from './outbox-publisher.config.js';
+import { safeErrorDetail } from './outbox-error-detail.js';
+import { isPermanentPublishError } from './outbox-publish-error.js';
 
 interface ClaimedMessage {
     message_id: string;
@@ -38,6 +40,9 @@ export interface OutboxRunResult {
  *     broker looks down, but the operation in the street is never blocked;
  *   - still not published → one attempt every `slowRetrySeconds`, until the message is older than
  *     `giveUpAfterMinutes`; then `failed` plus an `outbound_message_failed` alert.
+ *   - refused for good by the broker (`INVALID_ARGUMENT`, `NOT_FOUND`, `PERMISSION_DENIED`, `UNAUTHENTICATED`,
+ *     `FAILED_PRECONDITION`, `UNIMPLEMENTED`; see `isPermanentPublishError`) → `failed` at once, with the same alert (ST-299.3).
+ *     Waiting would not fix a missing topic or a missing role; whoever fixes it requeues the message.
  * Delivery is at-least-once: consumers deduplicate by `messageId`.
  */
 @Injectable()
@@ -87,7 +92,7 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
             } catch (error) {
                 const detail = error instanceof Error ? error.message : String(error);
                 try {
-                    const outcome = await this.registerFailure(message, detail);
+                    const outcome = await this.registerFailure(message, detail, isPermanentPublishError(error));
                     if (outcome === 'failed') result.failed++;
                     else if (outcome === 'retried') result.retried++;
                 } catch (dbError) {
@@ -168,11 +173,13 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
      * `outbound_message_delayed` alert. Slow phase: one attempt every `slowRetrySeconds` until the
      * message is older than `giveUpAfterMinutes`.
      */
-    private async registerFailure(message: ClaimedMessage, detail: string): Promise<'retried' | 'failed' | 'ignored'> {
+    private async registerFailure(message: ClaimedMessage, detail: string, permanent = false): Promise<'retried' | 'failed' | 'ignored'> {
         const attempts = message.attempts + 1;
         const fastAttempts = OUTBOX_RETRY_DELAYS_MS.length;
-        const givenUp = attempts > fastAttempts && Number(message.age_seconds) >= this.config.giveUpAfterMinutes * 60;
-        if (givenUp) return await this.giveUp(message, attempts, detail);
+        // A permanent refusal of the broker (ST-299.3) is not retried: it goes to `failed` at once, with its alert, to be requeued
+        // by whoever fixes the cause. A transient one keeps the schedule below.
+        const givenUp = permanent || (attempts > fastAttempts && Number(message.age_seconds) >= this.config.giveUpAfterMinutes * 60);
+        if (givenUp) return await this.giveUp(message, attempts, detail, permanent);
 
         const delayMs =
             attempts <= fastAttempts ? OUTBOX_RETRY_DELAYS_MS[attempts - 1] : this.config.slowRetrySeconds * 1000;
@@ -184,7 +191,7 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
             `WITH scheduled AS (
                  UPDATE outbound_messages
                     SET attempts = $2, next_attempt_at = NOW() + make_interval(secs => $3::double precision),
-                        updated_at = NOW()
+                        last_error = $7, updated_at = NOW()
                   WHERE message_id = $1 AND status = 'pending'
               RETURNING message_id),
              alerted AS (
@@ -199,6 +206,7 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
                 OUTBOUND_MESSAGE_DELAYED_ACTION,
                 JSON.stringify({ messageId: message.message_id, type: message.type, attempts, lastError: detail }),
                 delayedAlert,
+                safeErrorDetail(detail),
             ],
         );
         if (rows.length === 0) return 'ignored';
@@ -215,11 +223,11 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
     }
 
     /** Terminal failure: one statement, so the status change and the alert are atomic. */
-    private async giveUp(message: ClaimedMessage, attempts: number, detail: string): Promise<'failed' | 'ignored'> {
+    private async giveUp(message: ClaimedMessage, attempts: number, detail: string, permanent = false): Promise<'failed' | 'ignored'> {
         const alerts: unknown[] = await this.dataSource.query(
             `WITH failed AS (
                  UPDATE outbound_messages
-                    SET status = 'failed', attempts = $2, updated_at = NOW()
+                    SET status = 'failed', attempts = $2, last_error = $5, updated_at = NOW()
                   WHERE message_id = $1 AND status = 'pending'
               RETURNING message_id)
              INSERT INTO audit_logs (user_id, action, detail)
@@ -229,14 +237,17 @@ export class OutboxPublisherService implements OnApplicationBootstrap, OnModuleD
                 message.message_id,
                 attempts,
                 OUTBOUND_MESSAGE_FAILED_ACTION,
-                JSON.stringify({ messageId: message.message_id, type: message.type, attempts, lastError: detail }),
+                JSON.stringify({ messageId: message.message_id, type: message.type, attempts, lastError: detail, ...(permanent && { permanent: true }) }),
+                safeErrorDetail(detail),
             ],
         );
         if (alerts.length === 0) return 'ignored';
 
         this.logger.error(
-            `Message ${message.message_id} (${message.type}) FAILED after ${attempts} attempts and ` +
-                `${this.config.giveUpAfterMinutes} min: ${detail}`,
+            permanent
+                ? `Message ${message.message_id} (${message.type}) FAILED at attempt ${attempts}, the broker refused it for good: ${detail}`
+                : `Message ${message.message_id} (${message.type}) FAILED after ${attempts} attempts and ` +
+                      `${this.config.giveUpAfterMinutes} min: ${detail}`,
         );
         return 'failed';
     }

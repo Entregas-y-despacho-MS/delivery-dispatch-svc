@@ -1,7 +1,10 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { EntityManager } from 'typeorm';
+import type { ReturnCase } from '../../../dispatch/complaint-cases/services/complaint-return-updates.service.js';
 import type { InventoryReceiptConfirmedData } from '../domain/warehouse-receipt-message.types.js';
 import { WarehouseReceiptIntakeService } from './warehouse-receipt-intake.service.js';
+
+const orderEvents = { recordForDispatch: vi.fn(), record: vi.fn() };
 
 const data: InventoryReceiptConfirmedData = {
     receiptId: 'RCPT-1',
@@ -27,10 +30,15 @@ function build() {
     const dispatchIncidents = { create: vi.fn() };
     const statusPublication = { publish: vi.fn().mockResolvedValue(1) };
     const batchClosing = { closeIfComplete: vi.fn() };
+    // ST-299.3: the update for CRM of a receipt of an RMA. The service has its own spec; here only how the intake calls it.
+    const complaintUpdates = {
+        lockCaseOfRma: vi.fn().mockResolvedValue(null as ReturnCase | null),
+        notify: vi.fn().mockResolvedValue({ messageId: 'msg', recordVersion: 1 }),
+    };
     const service = new WarehouseReceiptIntakeService(
-        dispatchEvents as any, dispatchIncidents as any, statusPublication as any, batchClosing as any,
+        dispatchEvents as any, dispatchIncidents as any, statusPublication as any, batchClosing as any, orderEvents as never, complaintUpdates as never,
     );
-    return { service, dispatchEvents, dispatchIncidents, statusPublication, batchClosing };
+    return { service, dispatchEvents, dispatchIncidents, statusPublication, batchClosing, complaintUpdates };
 }
 
 describe('WarehouseReceiptIntakeService.apply', () => {
@@ -250,6 +258,7 @@ describe('WarehouseReceiptIntakeService.apply', () => {
             dispatchId: 55, status: 'delivered', previousStatus: 'picked_up_in_transit',
         }));
         expect(batchClosing.closeIfComplete).toHaveBeenCalledWith(expect.anything(), 900, expect.objectContaining({ dispatchId: 55 }));
+        expect(orderEvents.recordForDispatch).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ action: 'dispatch.warehouse_received', newStatus: 'delivered' }), expect.anything());
     });
 
     it('opens an incident for with_differences, without closing the dispatch', async () => {
@@ -402,5 +411,100 @@ describe('WarehouseReceiptIntakeService.apply', () => {
     it('requires the inbound transaction manager', async () => {
         const { service } = build();
         await expect(service.apply(data, {})).rejects.toThrow('inbound transaction manager');
+    });
+});
+
+describe('WarehouseReceiptIntakeService.apply: update for CRM (ST-299.3)', () => {
+    const RETURN_CASE: ReturnCase = { complaintId: 57, crmCaseId: 'CRM-CASE-1', caseVersion: 3, dispatchId: 482, rmaId: 'RMA-1' };
+
+    /** Answers by statement, so the order of the queries does not matter. */
+    function answers(options: { existing?: Record<string, unknown>[]; found?: Record<string, unknown> | null } = {}) {
+        return vi.fn(async (sql: string) => {
+            if (sql.includes('FROM warehouse_receipts WHERE receipt_id')) return options.existing ?? [];
+            if (sql.includes('FROM dispatches d')) return options.found === null ? [] : [options.found ?? foundDispatch];
+            if (sql.includes('UPDATE dispatches')) return [[{ version: 4, updated_at: UPDATED_AT }], 1];
+            if (sql.includes('FROM incident_reasons')) return [{ incident_reason_id: 6, criticality: 'high' }];
+            return [];
+        });
+    }
+    const withCase = () => {
+        const ctx = build();
+        ctx.complaintUpdates.lockCaseOfRma.mockResolvedValue(RETURN_CASE);
+        return ctx;
+    };
+    const run = (ctx: ReturnType<typeof build>, overrides: Partial<InventoryReceiptConfirmedData> = {}, query = answers()) =>
+        ctx.service.apply({ ...data, ...overrides }, { manager: { query } as unknown as EntityManager });
+
+    it.each([
+        ['complete', 'receipt_complete'],
+        ['with_differences', 'receipt_with_differences'],
+        ['rejected', 'receipt_rejected'],
+    ] as const)('a %s receipt of the RMA queues %s, with the receipt, the pickup and the instant of the receipt', async (result, status) => {
+        const ctx = withCase();
+        const query = answers();
+
+        await run(ctx, { result }, query);
+
+        expect(ctx.complaintUpdates.notify).toHaveBeenCalledTimes(1);
+        expect(ctx.complaintUpdates.notify).toHaveBeenCalledWith(
+            expect.objectContaining({ query }), RETURN_CASE, status, new Date(data.receivedAt), { receiptId: 'RCPT-1', pickupDispatchId: 55 },
+        );
+    });
+
+    it('locks the case of the RMA before it reads or locks anything else, the order of the consumers of ST-308.3', async () => {
+        const ctx = withCase();
+        const query = answers();
+
+        await run(ctx, {}, query);
+
+        expect(ctx.complaintUpdates.lockCaseOfRma).toHaveBeenCalledWith(expect.objectContaining({ query }), 'RMA-1');
+        expect(ctx.complaintUpdates.lockCaseOfRma.mock.invocationCallOrder[0]).toBeLessThan(query.mock.invocationCallOrder[0]);
+    });
+
+    it('is queued in the same transaction as the transition, before the batch is evaluated', async () => {
+        const ctx = withCase();
+        const query = answers();
+
+        await run(ctx, {}, query);
+
+        const transition = query.mock.invocationCallOrder[query.mock.calls.findIndex(([sql]) => String(sql).includes('UPDATE dispatches'))];
+        expect(ctx.complaintUpdates.notify.mock.invocationCallOrder[0]).toBeGreaterThan(transition);
+    });
+
+    it('tells CRM nothing when the RMA does not come from a complaint', async () => {
+        const ctx = build();
+
+        await run(ctx);
+
+        expect(ctx.complaintUpdates.notify).not.toHaveBeenCalled();
+    });
+
+    it('does not look for a case, nor tell CRM, for the receipt of a purchase order', async () => {
+        const ctx = withCase();
+
+        await run(ctx, { referenceType: 'purchase_order', referenceId: 'PO-1' });
+
+        expect(ctx.complaintUpdates.lockCaseOfRma).not.toHaveBeenCalled();
+        expect(ctx.complaintUpdates.notify).not.toHaveBeenCalled();
+    });
+
+    it('tells CRM nothing for a repeat, a correction or an orphan receipt: only an applied one changes the return', async () => {
+        const repeat = withCase();
+        await run(repeat, {}, answers({ existing: [{ record_version: 1, status: 'applied', dispatch_id: 55 }] }));
+        const correction = withCase();
+        await run(correction, { recordVersion: 2 }, answers({ existing: [{ record_version: 1, status: 'applied', dispatch_id: 55 }] }));
+        const orphan = withCase();
+        await run(orphan, {}, answers({ found: null }));
+        const notPickedUp = withCase();
+        await run(notPickedUp, {}, answers({ found: { ...foundDispatch, status: 'in_transit' } }));
+
+        for (const ctx of [repeat, correction, orphan, notPickedUp]) expect(ctx.complaintUpdates.notify).not.toHaveBeenCalled();
+    });
+
+    it('fails the receipt, so the inbound transaction rolls back, when the update cannot be queued', async () => {
+        const ctx = withCase();
+        ctx.complaintUpdates.notify.mockRejectedValueOnce(new Error('outbox down'));
+
+        await expect(run(ctx)).rejects.toThrow('outbox down');
     });
 });

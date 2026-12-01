@@ -5,10 +5,21 @@ import { PICKUP_ORDER_DISPATCH_TYPE, PickupOrdersController } from './pickup-ord
 function build() {
     const pickupOrders = { create: vi.fn().mockResolvedValue({ id: 55 }), findAll: vi.fn().mockResolvedValue({ data: [], meta: { page: 1, limit: 10, total: 0, pages: 0 } }) };
     const cancellations = { cancel: vi.fn().mockResolvedValue({ dispatchId: 55, status: 'cancelled' }) };
-    return { controller: new PickupOrdersController(pickupOrders as never, cancellations as never), pickupOrders, cancellations };
+    const cancellationRequests = { request: vi.fn().mockResolvedValue({ dispatchId: 55, cancellationStatus: 'cancel_pending' }) };
+    return { controller: new PickupOrdersController(pickupOrders as never, cancellations as never, cancellationRequests as never), pickupOrders, cancellations, cancellationRequests };
 }
 
 describe('PickupOrdersController', () => {
+    it('requestCancellation (ST-308.4): delegates to the request service, never to the direct cancellation', async () => {
+        const { controller, cancellations, cancellationRequests } = build();
+        const dto = { reason: 'The customer withdrew.' };
+
+        await expect(controller.requestCancellation(55, dto, 7)).resolves.toMatchObject({ cancellationStatus: 'cancel_pending' });
+
+        expect(cancellationRequests.request).toHaveBeenCalledWith(55, dto, 7);
+        expect(cancellations.cancel).not.toHaveBeenCalled();
+    });
+
     it('create: delegates with the body and the user of the token', async () => {
         const { controller, pickupOrders } = build();
         const dto = { warehouseCode: 'WH-LPZ-01' } as never;

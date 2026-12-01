@@ -32,6 +32,10 @@ export class OperationalAlert extends BaseCreatedUpdated {
     @Column({ name: 'vehicle_id', type: 'int', nullable: true })
     vehicleId: number | null;
 
+    /** Indicator the alert belongs to (`kpi_event_count`); part of the subject, so two indicators of one zone never collide. */
+    @Column({ name: 'kpi_id', type: 'int', nullable: true })
+    kpiId: number | null;
+
     @Column({ name: 'acknowledged_by', type: 'int', nullable: true })
     acknowledgedBy: number | null;
 

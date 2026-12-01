@@ -1,0 +1,60 @@
+name: Uptime probe
+
+# Availability measurement of the deployed backend. It stays off until the repository variable UPTIME_BASE_URL exists.
+# GitHub only runs schedules from the default branch, and it may delay or skip them: the report shows that time as
+# unobserved. See docs/uptime/README.md.
+on:
+  schedule:
+    - cron: '*/5 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: uptime-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    if: vars.UPTIME_BASE_URL != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ vars.UPTIME_SCRIPT_REF || 'dev' }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      # The samples live in their own branch, which holds nothing but the evidence.
+      - name: Prepare the evidence branch
+        run: |
+          if git ls-remote --exit-code --heads origin uptime-data >/dev/null; then
+            git fetch --depth 1 origin uptime-data
+            git worktree add -B uptime-data "$RUNNER_TEMP/data" FETCH_HEAD
+          else
+            git worktree add --orphan -b uptime-data "$RUNNER_TEMP/data"
+          fi
+
+      - name: Probe
+        env:
+          UPTIME_BASE_URL: ${{ vars.UPTIME_BASE_URL }}
+          UPTIME_READY_PATH: ${{ vars.UPTIME_READY_PATH }}
+          UPTIME_LIVE_PATH: ${{ vars.UPTIME_LIVE_PATH }}
+        run: UPTIME_OUTPUT="$RUNNER_TEMP/data/samples/$(date -u +%Y-%m).jsonl" node scripts/uptime/probe.mjs
+
+      - name: Store the sample
+        working-directory: ${{ runner.temp }}/data
+        run: |
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add samples
+          git commit -q -m "chore(uptime): record availability sample"
+          for attempt in 1 2 3; do
+            git push origin uptime-data && exit 0
+            git pull --rebase origin uptime-data
+          done
+          exit 1

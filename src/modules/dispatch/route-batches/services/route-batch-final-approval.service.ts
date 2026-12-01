@@ -11,6 +11,11 @@ import { RouteBatchResourcesService } from './route-batch-resources.service.js';
 import { ApproveFinalRouteBatchDto } from '../dto/approve-final-route-batch.dto.js';
 import { ApproveFinalRouteBatchResponseDto } from '../dto/approve-final-route-batch-response.dto.js';
 import { ROUTE_ASSIGNED_EVENT, type RouteAssignedEvent } from '../events/route-assigned.event.js';
+import { ORDER_DISPATCH_ACTIONS } from '../../../audit/order-dispatch-events/domain/order-dispatch-event-actions.js';
+import { OrderDispatchEventsService } from '../../../audit/order-dispatch-events/services/order-dispatch-events.service.js';
+import { RouteManifestService } from '../../route-manifests/services/route-manifest.service.js';
+import { ComplaintReturnUpdatesService } from '../../complaint-cases/services/complaint-return-updates.service.js';
+import { ReturnPickupPublicationService } from '../../return-pickup-publication/return-pickup-publication.service.js';
 
 interface BatchRow {
   id: number;
@@ -41,6 +46,8 @@ interface FinalApprovalResult extends ApproveFinalRouteBatchResponseDto {
 }
 
 const APPROVAL_REASON = 'Coordinator approved the final route batch';
+/** PostgreSQL `lock_not_available`: what `FOR UPDATE NOWAIT` raises when another transaction holds the row. */
+const LOCK_NOT_AVAILABLE = '55P03';
 
 @Injectable()
 export class RouteBatchFinalApprovalService {
@@ -49,6 +56,10 @@ export class RouteBatchFinalApprovalService {
     private readonly capacity: RouteCapacityService,
     private readonly events: EventEmitter2,
     private readonly resources: RouteBatchResourcesService,
+    private readonly orderEvents: OrderDispatchEventsService,
+    private readonly manifests: RouteManifestService,
+    private readonly complaintUpdates: ComplaintReturnUpdatesService,
+    private readonly returnPickups: ReturnPickupPublicationService,
   ) {}
 
   async approve(routeBatchId: number, dto: ApproveFinalRouteBatchDto, actorUserId: number): Promise<ApproveFinalRouteBatchResponseDto> {
@@ -75,6 +86,9 @@ export class RouteBatchFinalApprovalService {
 
   private async commitApproval(runner: QueryRunner, routeBatchId: number, dto: ApproveFinalRouteBatchDto, actorUserId: number): Promise<FinalApprovalResult> {
     const manager = runner.manager;
+    // ST-299.3: the cases of the return pickups in the batch are locked before the batch (the order of the consumers of ST-308.3,
+    // which lock the case and then the pickup): the route being confirmed is the moment CRM hears `pickup_planned`.
+    const returnCases = await this.complaintUpdates.lockCasesOfBatchPickups(manager, routeBatchId);
     const [batch]: BatchRow[] = await manager.query(
       `SELECT b.route_batch_id AS id, b.version, b.status, b.shift_date::text AS shift_date,
               b.proposed_driver_id, b.vehicle_id, COALESCE(z.name, 'Zona sin especificar') AS zone_name
@@ -176,6 +190,7 @@ export class RouteBatchFinalApprovalService {
     }
     const approvedVersion = batch.version + 1;
     const dispatchIds = dispatches.map(({ id }) => id);
+    const approvedAt = new Date();
     for (const dispatch of dispatches) {
       const fromStatus = dispatch.type === 'warehouse_return_pickup' ? DispatchStatusEnum.PICKUP_SCHEDULED : DispatchStatusEnum.SCHEDULED;
       const [updated]: [{ dispatch_id: number }[], number] = await manager.query(
@@ -195,12 +210,30 @@ export class RouteBatchFinalApprovalService {
          VALUES ($1, 'assigned', $2, 'user', $3, $4::jsonb)`,
         [dispatch.id, actorUserId, APPROVAL_REASON, JSON.stringify({ routeBatchId: batch.id, driverId, vehicleId, previousVersion: dispatch.version, version: dispatch.version + 1 })],
       );
+      await this.orderEvents.recordForDispatch(dispatch.id, {
+        actor: { id: actorUserId },
+        action: ORDER_DISPATCH_ACTIONS.ASSIGNED,
+        previousStatus: fromStatus,
+        newStatus: DispatchStatusEnum.ASSIGNED,
+        detail: { driverId, vehicleId, version: dispatch.version + 1 },
+      }, { manager });
+      if (dispatch.type === 'warehouse_return_pickup') {
+        // A pickup that joined the batch after the cases were locked has none yet. The batch and the dispatch are already held here,
+        // so waiting for the case would invert the lock order (and could deadlock with a driver or a receipt that holds the case and
+        // waits for the batch): it is locked without waiting, and if someone holds it the approval is refused to be retried.
+        const complaint = returnCases.get(dispatch.id) ?? (await this.lockLateCase(manager, dispatch.id));
+        // Inventory hears the planning of every RMA pickup (ST-308.4), with or without a complaint; CRM only when it has a case.
+        await this.returnPickups.publishStatus(manager, { pickupDispatchId: dispatch.id, status: 'planned', changedAt: approvedAt });
+        if (complaint) await this.complaintUpdates.notify(manager, complaint, 'pickup_planned', approvedAt, { pickupDispatchId: dispatch.id });
+      }
     }
     await manager.query(
       `INSERT INTO route_batch_events (route_batch_id, event_type, actor_user_id, actor_type, reason, metadata)
        VALUES ($1, 'final_approved', $2, 'user', $3, $4::jsonb)`,
       [batch.id, actorUserId, APPROVAL_REASON, JSON.stringify({ previousStatus: batch.status, status: RouteBatchStatusEnum.CONFIRMED, previousVersion: batch.version, version: approvedVersion, driverId, vehicleId, dispatchIds })],
     );
+    // ST-302.2: the route as approved is frozen in the same transaction, with the version it just reached.
+    await this.manifests.record(manager, { routeBatchId: batch.id, kind: 'confirmed', actorUserId });
 
     const event: RouteAssignedEvent = {
       routeId: batch.id,
@@ -212,6 +245,18 @@ export class RouteBatchFinalApprovalService {
       version: approvedVersion,
     };
     return { routeBatchId: batch.id, version: approvedVersion, driverId, vehicleId, dispatchIds, event };
+  }
+
+  /** The case of a pickup that joined the batch after the first read, locked without waiting (see `commitApproval`). */
+  private async lockLateCase(manager: QueryRunner['manager'], dispatchId: number) {
+    try {
+      return await this.complaintUpdates.lockCaseOfPickup(manager, dispatchId, { nowait: true });
+    } catch (error) {
+      if ((error as { code?: unknown }).code === LOCK_NOT_AVAILABLE) {
+        throw new RouteBatchApprovalConflictException('DISPATCH_VERSION_CONFLICT', `Dispatch ${dispatchId} changed during final approval; try again.`);
+      }
+      throw error;
+    }
   }
 
   private assertExpectedVersions(dispatches: DispatchRow[], dto: ApproveFinalRouteBatchDto, routeBatchId: number): void {

@@ -1,0 +1,30 @@
+{
+  "messageId": "019aa1cb-0004-7a10-8b21-5c1d9e2f4a04",
+  "type": "dispatch.return_pickup.exception_reported",
+  "schemaVersion": 1,
+  "source": "dispatch",
+  "occurredAt": "2026-11-24T15:42:04Z",
+  "data": {
+    "rmaId": "RMA-2026-000341",
+    "authorizationRequestId": "019a9a3e-6b21-7c48-9d15-3e8a4f1b7c52",
+    "complaintId": 57,
+    "crmCaseId": "CRM-CASE-2026-000871",
+    "dispatchId": 482,
+    "pickupDispatchId": 913,
+    "recordVersion": 3,
+    "incidentId": "INC-2026-000204",
+    "reasonCode": "QUANTITY_MISMATCH",
+    "items": [
+      {
+        "itemCode": "SKU-1042",
+        "expectedQuantity": 2,
+        "observedQuantity": 1
+      }
+    ],
+    "evidenceRefs": [
+      "evidence:7f3a2c91"
+    ],
+    "nextStep": "await_new_instructions",
+    "reportedAt": "2026-11-24T15:42:00Z"
+  }
+}

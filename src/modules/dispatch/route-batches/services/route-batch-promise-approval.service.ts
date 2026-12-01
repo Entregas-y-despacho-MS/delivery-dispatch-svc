@@ -12,6 +12,7 @@ import { RouteBatchApprovalConflictException, RouteBatchNotFoundException, Route
 import { RouteCapacityService } from './route-capacity.service.js';
 import { DISPATCH_STATUS_CHANGED_EVENT, type DispatchStatusChangedEvent } from '../../../../app/dispatch-status/dispatch-status-changed.event.js';
 import { PromiseFirmingService } from '../../../../app/promise-firming/services/promise-firming.service.js';
+import { recordPromise } from '../../dispatch-promise-events/dispatch-promise-history.js';
 
 interface BatchRow {
     id: number;
@@ -198,6 +199,8 @@ export class RouteBatchPromiseApprovalService {
               WHERE dispatch_id = $1`,
             [dispatch.id, DispatchStatusEnum.SCHEDULED, token],
         );
+        // The promise starts here, whether or not the email gets through.
+        await recordPromise(manager, { dispatchId: dispatch.id, source: 'approval', requestedBy: 'coordinator', actorUserId });
         await manager.query(
             `INSERT INTO dispatch_events (dispatch_id, event_type, actor_user_id, actor_type, reason, metadata)
              VALUES ($1, 'promise_approved', $2, 'user', 'Coordinator approved the delivery promise', $3::jsonb)`,

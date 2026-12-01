@@ -1,5 +1,6 @@
 import { Module } from '@nestjs/common';
 import { RouteBatchClosingModule } from '../../../app/route-batch-closing/route-batch-closing.module.js';
+import { ComplaintCasesModule } from '../../dispatch/complaint-cases/complaint-cases.module.js';
 import { DispatchEventsModule } from '../../dispatch/dispatch-events/dispatch-events.module.js';
 import { DispatchIncidentsModule } from '../../dispatch/dispatch-incidents/dispatch-incidents.module.js';
 import { DispatchStatusPublicationModule } from '../../dispatch/dispatch-status-publication/dispatch-status-publication.module.js';
@@ -13,7 +14,7 @@ import { WarehouseReceiptIntakeService } from './services/warehouse-receipt-inta
  * (ST-72.4), already imported by `AppModule`.
  */
 @Module({
-    imports:   [DispatchEventsModule, DispatchIncidentsModule, DispatchStatusPublicationModule, RouteBatchClosingModule],
+    imports:   [DispatchEventsModule, DispatchIncidentsModule, DispatchStatusPublicationModule, RouteBatchClosingModule, ComplaintCasesModule],
     providers: [WarehouseReceiptIntakeService, WarehouseReceiptConsumer],
 })
 export class WarehouseReceiptIntakeModule {}

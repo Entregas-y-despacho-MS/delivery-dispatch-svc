@@ -12,3 +12,6 @@ export const ROUTE_CUTOFF_TASK = 'route-cutoff';
 
 /** Operational alerts evaluator (ST-66.2, ES-66): gps_stale, driver_incidents, sla_below_threshold. Every minute. */
 export const OPERATIONAL_ALERTS_EVALUATION_TASK = 'operational-alerts-evaluation';
+
+/** Extra alerts of the KPI rules (ST-388.2, ES-388): «N events in M days». Every five minutes. */
+export const KPI_EVENT_ALERTS_TASK = 'kpi-event-alerts';

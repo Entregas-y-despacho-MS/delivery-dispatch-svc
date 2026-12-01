@@ -3,17 +3,22 @@ import { EventEmitter2 } from '@nestjs/event-emitter';
 import { InjectDataSource } from '@nestjs/typeorm';
 import { DataSource, EntityManager } from 'typeorm';
 import { DispatchEventsService } from '../../../modules/dispatch/dispatch-events/services/dispatch-events.service.js';
+import { OrderDispatchEventsService } from '../../../modules/audit/order-dispatch-events/services/order-dispatch-events.service.js';
+import { ORDER_DISPATCH_ACTIONS, type OrderDispatchAction } from '../../../modules/audit/order-dispatch-events/domain/order-dispatch-event-actions.js';
 import { DeliveryEvidencesService } from '../../../modules/dispatch/delivery-evidences/services/delivery-evidences.service.js';
 import { DispatchNotFoundException } from '../../../modules/dispatch/dispatches/exceptions/dispatch-not-found.exception.js';
 import { FINAL_STATUSES } from '../../../modules/dispatch/dispatches/services/dispatches.service.js';
 import { isTerminalDispatchStatus } from '../../../modules/dispatch/dispatches/utils/terminal-statuses.js';
 import { DispatchStatusEnum } from '../../../shared/enums/dispatch-status.enum.js';
-import { DispatchEvidenceRequiredException } from '../exceptions/dispatch-evidence-required.exception.js';
+import { assertDeliveryEvidence } from '../domain/delivery-evidence-policy.js';
+import type { DeliveryEvidenceRefDto } from '../dto/delivery-evidence-ref.dto.js';
 import { DispatchStatusConflictException } from '../exceptions/dispatch-status-conflict.exception.js';
 import { DispatchStatusResponseDto } from '../dto/dispatch-status-response.dto.js';
 import { UpdateDispatchStatusDto } from '../dto/update-dispatch-status.dto.js';
 import { assertDriverDispatchTransition } from '../domain/dispatch-status-transition.js';
 import { DISPATCH_STATUS_CHANGED_EVENT, DispatchStatusChangedEvent } from '../dispatch-status-changed.event.js';
+import { ComplaintReturnUpdatesService } from '../../../modules/dispatch/complaint-cases/services/complaint-return-updates.service.js';
+import { ReturnPickupPublicationService } from '../../../modules/dispatch/return-pickup-publication/return-pickup-publication.service.js';
 import { DispatchStatusPublicationService } from '../../../modules/dispatch/dispatch-status-publication/dispatch-status-publication.service.js';
 import { RouteBatchClosingService } from '../../route-batch-closing/services/route-batch-closing.service.js';
 import { PUBLISHED_DELIVERY_OUTCOME_STATUSES } from '../../../modules/dispatch/dispatch-status-publication/dispatch-status-message.js';
@@ -50,14 +55,16 @@ interface TransitionResult {
     event?: DispatchStatusChangedEvent;
 }
 
+/** The driver transitions that leave a business event: leaving for the stop and the delivery outcome (ST-69.2). */
+function orderEventAction(status: string): OrderDispatchAction | null {
+    if (status === DispatchStatusEnum.IN_TRANSIT) return ORDER_DISPATCH_ACTIONS.DEPARTED;
+    if (status === DispatchStatusEnum.DELIVERED || status === DispatchStatusEnum.NOT_DELIVERED) return ORDER_DISPATCH_ACTIONS.DELIVERY_RESULT;
+    return null;
+}
+
+const RETURN_PICKUP_TYPE = 'warehouse_return_pickup';
 const MAX_FUTURE_MS = 60 * 60 * 1000;
 const MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
-
-const EVIDENCE_FOR_POLICY: Readonly<Record<string, string>> = {
-    hand_delivery_standard: 'signature',
-    contactless_delivery:   'photo',
-    high_value_control:     'otp',
-};
 
 @Injectable()
 export class DispatchStatusService {
@@ -68,6 +75,9 @@ export class DispatchStatusService {
         private readonly events: EventEmitter2,
         private readonly statusPublication: DispatchStatusPublicationService,
         private readonly batchClosing: RouteBatchClosingService,
+        private readonly orderEvents: OrderDispatchEventsService,
+        private readonly complaintUpdates: ComplaintReturnUpdatesService,
+        private readonly returnPickups: ReturnPickupPublicationService,
     ) {}
 
     async update(dispatchId: number, dto: UpdateDispatchStatusDto, driverId: number): Promise<DispatchStatusResponseDto> {
@@ -79,12 +89,20 @@ export class DispatchStatusService {
     }
 
     private async applyTransition(manager: EntityManager, dispatchId: number, dto: UpdateDispatchStatusDto, driverId: number): Promise<TransitionResult> {
-        const [identity]: { route_batch_id: number | null }[] = await manager.query(
-            'SELECT route_batch_id FROM dispatches WHERE dispatch_id = $1',
+        const [identity]: { route_batch_id: number | null; dispatch_type: string }[] = await manager.query(
+            `SELECT d.route_batch_id, t.name AS dispatch_type
+               FROM dispatches d JOIN dispatch_types t ON t.dispatch_type_id = d.dispatch_type_id
+              WHERE d.dispatch_id = $1`,
             [dispatchId],
         );
         if (!identity) throw new DispatchNotFoundException();
         if (identity.route_batch_id === null) throw new ForbiddenException({ message: 'Dispatch is not assigned to your route.', error: 'INSUFFICIENT_PERMISSIONS' });
+
+        // ST-299.3: the case of the RMA of a return pickup is locked before the batch and the dispatch (the order of the
+        // consumers of ST-308.3), so a failed pickup can be told to CRM without risking a deadlock. Only that outcome needs it: no
+        // other status change of a pickup, and no other dispatch, takes the lock (null).
+        const reportsFailure = identity.dispatch_type === RETURN_PICKUP_TYPE && dto.status === DispatchStatusEnum.NOT_DELIVERED;
+        const complaint = reportsFailure ? await this.complaintUpdates.lockCaseOfPickup(manager, dispatchId) : null;
 
         // Locking the batch serializes transitions across its stops, so two concurrent requests
         // cannot make two dispatches `in_transit` at the same time.
@@ -166,11 +184,13 @@ export class DispatchStatusService {
             }
         }
 
+        // ST-304.2: the app presents the evidence it registered (a reference, never bytes or an OTP code). It is read inside
+        // this transaction, under the dispatch lock, and must belong to this dispatch, match its policy and be complete.
+        let deliveredEvidence: DeliveryEvidenceRefDto | undefined;
         if (dto.status === DispatchStatusEnum.DELIVERED) {
-            const evidenceType = EVIDENCE_FOR_POLICY[dispatch.evidence_policy];
-            if (!evidenceType || !(await this.deliveryEvidences.existsByDispatchAndType(dispatchId, evidenceType, { manager }))) {
-                throw new DispatchEvidenceRequiredException(evidenceType ?? dispatch.evidence_policy);
-            }
+            const stored = dto.evidence ? await this.deliveryEvidences.findById(dto.evidence.evidenceId, { manager }) : null;
+            assertDeliveryEvidence({ dispatchId, policy: dispatch.evidence_policy, reference: dto.evidence, stored });
+            deliveredEvidence = dto.evidence;
         }
 
         const [target]: { dispatch_status_id: number }[] = await manager.query(
@@ -191,6 +211,14 @@ export class DispatchStatusService {
              SELECT updated_at FROM updated`,
             [target.dispatch_status_id, dispatchId, isTerminalDispatchStatus(dto.status) ? occurredAt : null],
         );
+        // A return pickup the driver could not complete (`not_delivered`): Inventory and CRM hear it once, in this same transaction. The
+        // reason is the code of the latest incident of the pickup, or a generic one when none has reached Dispatch yet. Inventory is
+        // told whether or not the RMA came from a complaint (ST-308.4); CRM only when it did.
+        if (reportsFailure) {
+            const reasonCode = await this.complaintUpdates.pickupFailureReason(manager, dispatchId);
+            await this.returnPickups.publishStatus(manager, { pickupDispatchId: dispatchId, status: 'pickup_failed', changedAt: occurredAt, reasonCode });
+            if (complaint) await this.complaintUpdates.notify(manager, complaint, 'pickup_failed', occurredAt, { pickupDispatchId: dispatchId, reasonCode });
+        }
         const outboundRecordVersion = dispatch.status === dto.status || !PUBLISHED_DELIVERY_OUTCOME_STATUSES.includes(dto.status)
             ? null
             : await this.statusPublication.publish(manager, {
@@ -213,12 +241,24 @@ export class DispatchStatusService {
                 version: dispatch.version,
                 occurredAt: dto.occurredAt,
                 ...(outboundRecordVersion !== null && { outboundRecordVersion }),
+                ...(deliveredEvidence && { evidenceId: deliveredEvidence.evidenceId, evidenceType: deliveredEvidence.type }),
                 lat: dto.lat,
                 lng: dto.lng,
                 accuracy: dto.accuracy,
             },
             occurredAt,
         }, { manager });
+        const action = orderEventAction(dto.status);
+        if (action) {
+            await this.orderEvents.recordForDispatch(dispatchId, {
+                actor: { id: driverId, role: 'driver' },
+                action,
+                previousStatus: dispatch.status,
+                newStatus: dto.status,
+                detail: { clientEventId: dto.eventId, ...(dto.status === DispatchStatusEnum.IN_TRANSIT && { scope: 'stop' }) },
+                occurredAt,
+            }, { manager });
+        }
 
         await this.batchClosing.closeIfComplete(manager, batch.id, { dispatchId, dispatchStatus: dto.status });
 

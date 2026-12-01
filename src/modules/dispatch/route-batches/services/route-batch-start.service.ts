@@ -8,8 +8,11 @@ import {
   DispatchStatusEnum,
   RouteBatchStatusEnum,
 } from '../../../../shared/enums/index.js';
+import { ORDER_DISPATCH_ACTIONS } from '../../../audit/order-dispatch-events/domain/order-dispatch-event-actions.js';
+import { OrderDispatchEventsService } from '../../../audit/order-dispatch-events/services/order-dispatch-events.service.js';
 import { PlanningAlertsService } from '../../../../app/planning/services/planning-alerts.service.js';
 import { OutboxService } from '../../../messaging/outbound-messages/services/outbox.service.js';
+import { RouteManifestService } from '../../route-manifests/services/route-manifest.service.js';
 import { RouteBatchNotFoundException } from '../exceptions/route-batch-not-found.exception.js';
 import { RouteBatchStartConflictException } from '../exceptions/route-batch-start-conflict.exception.js';
 import { StartRouteBatchDto } from '../dto/start-route-batch.dto.js';
@@ -18,6 +21,7 @@ import {
   DISPATCH_STATUS_CHANGED_EVENT,
   type DispatchStatusChangedEvent,
 } from '../../../../app/dispatch-status/dispatch-status-changed.event.js';
+import { recordOperatingDay } from '../../../fleet/vehicle-exposure/record-operating-day.js';
 
 interface BatchRow {
   id: number;
@@ -60,6 +64,8 @@ export class RouteBatchStartService {
     private readonly outbox: OutboxService,
     private readonly events: EventEmitter2,
     private readonly alerts: PlanningAlertsService,
+    private readonly orderEvents: OrderDispatchEventsService,
+    private readonly manifests: RouteManifestService,
   ) {}
 
   async start(
@@ -297,6 +303,14 @@ export class RouteBatchStartService {
           }),
         ],
       );
+      await this.orderEvents.recordForDispatch(dispatch.id, {
+        actor: { id: actorUserId },
+        action: ORDER_DISPATCH_ACTIONS.DEPARTED,
+        previousStatus: DispatchStatusEnum.ASSIGNED,
+        newStatus: DispatchStatusEnum.OUT_FOR_DELIVERY,
+        detail: { clientEventId: dto.eventId, scope: 'route' },
+        occurredAt: startedAt,
+      }, { manager });
       const envelope = buildEnvelope({
         type: 'dispatch.shipment.departed',
         source: 'dispatch',
@@ -326,6 +340,17 @@ export class RouteBatchStartService {
         updatedAt: dispatchUpdatedAt,
       });
     }
+
+    // ST-302.2: the baseline to measure completion. Frozen with the stops that leave and the ones held back by the
+    // package check, in the same transaction as the start; a replay of the same eventId returned before reaching here.
+    await this.manifests.record(manager, {
+      routeBatchId,
+      kind: 'started',
+      actorUserId,
+      excludedDispatchIds,
+    });
+    // ST-386.2: the vehicle operated today.
+    await recordOperatingDay(manager, routeBatchId, startedAt);
 
     const metadata: StartedMetadata = {
       eventId: dto.eventId,

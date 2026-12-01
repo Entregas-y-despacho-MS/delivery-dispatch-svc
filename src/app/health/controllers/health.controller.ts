@@ -1,7 +1,7 @@
 import { Controller, Get } from '@nestjs/common';
 import { ApiOkResponse, ApiOperation, ApiServiceUnavailableResponse, ApiTags } from '@nestjs/swagger';
 import {
-    HealthCheck, HealthCheckService,
+    HealthCheck, HealthCheckResult, HealthCheckService,
     TypeOrmHealthIndicator, MemoryHealthIndicator, DiskHealthIndicator,
 } from '@nestjs/terminus';
 import { Public } from '../../auth/decorators/index.js';
@@ -32,7 +32,7 @@ export class HealthController {
         description: 'At least one check failed (see `error` for which one).',
         schema: { example: { status: 'error', info: { memory_heap: { status: 'up' }, disk: { status: 'up' } }, error: { database: { status: 'down' } }, details: { database: { status: 'down' }, memory_heap: { status: 'up' }, disk: { status: 'up' } } } },
     })
-    check() {
+    check(): Promise<HealthCheckResult> {
         return this.health.check([
             // Runs SELECT 1 against the TypeORM connection.
             () => this.db.pingCheck('database'),
@@ -43,5 +43,39 @@ export class HealthController {
             // Fails if disk usage exceeds 90%. Remove if the app writes no local files.
             () => this.disk.checkStorage('disk', { path: '/', thresholdPercent: 0.9 }),
         ]);
+    }
+
+    @Get('live')
+    @Public()
+    @HealthCheck()
+    @ApiOperation({
+        summary:     'Liveness',
+        description: 'Public, no token needed. Answers 200 while the process serves HTTP. It checks no dependency, so it keeps answering 200 when the database is down: use it to tell a dead service from one that cannot work.',
+    })
+    @ApiOkResponse({
+        description: 'The process is serving requests.',
+        schema: { example: { status: 'ok', info: {}, error: {}, details: {} } },
+    })
+    live(): Promise<HealthCheckResult> {
+        return this.health.check([]);
+    }
+
+    @Get('ready')
+    @Public()
+    @HealthCheck()
+    @ApiOperation({
+        summary:     'Readiness',
+        description: 'Public, no token needed. Answers 200 only when the database answers, which the service needs for every business request, and 503 otherwise. Memory and disk are not part of it (see `GET /health`). Meant for the availability probe.',
+    })
+    @ApiOkResponse({
+        description: 'The service can take requests.',
+        schema: { example: { status: 'ok', info: { database: { status: 'up' } }, error: {}, details: { database: { status: 'up' } } } },
+    })
+    @ApiServiceUnavailableResponse({
+        description: 'The database does not answer.',
+        schema: { example: { status: 'error', info: {}, error: { database: { status: 'down' } }, details: { database: { status: 'down' } } } },
+    })
+    ready(): Promise<HealthCheckResult> {
+        return this.health.check([() => this.db.pingCheck('database')]);
     }
 }

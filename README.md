@@ -28,9 +28,9 @@ Scaffolded con [create-nestkit](https://www.npmjs.com/package/@darkj/create-nest
 
 ## Getting Started
 ```bash
-cp .env.example .env   # fill in your values
+cp .env.example .env   # fill in your values (SEED_ROOT_PASSWORD is required by the seed)
 npm run migration:run  # apply the initial schema
-npm run seed            # create the 5 roles + a root user + a development Supervisor user
+npm run seed            # create the 5 roles, a root user and the development users
 npm run start:dev
 ```
 
@@ -48,7 +48,8 @@ Health check: `http://localhost:3000/api/health`
 
 Los valores por defecto están en `src/database/seeds/seed.ts`. Son solo para desarrollo: en cualquier otro
 entorno define las contraseñas por variable de entorno. Los usuarios del resto de los roles (administrador,
-coordinador, repartidor) se crean con `POST /api/users`.
+coordinador, repartidor) se crean con `POST /api/users`. La cuenta `root` no tiene contraseña por defecto: ver
+[Cuenta root](docs/roles-and-permissions.md#cuenta-root).
 
 ## Roles y permisos
 
@@ -97,7 +98,7 @@ src/
 | `npm run migration:run` | Apply pending migrations |
 | `npm run migration:revert` | Revert the last migration |
 | `npm run seed` | Run the seed script |
-| `npm run simulate:marketplace` / `simulate:inventory` / `simulate:procurement` / `simulate:demo-returns` | ERP simulator — see [docs/erp-simulator.md](docs/erp-simulator.md) |
+| `npm run simulate:marketplace` / `simulate:inventory` / `simulate:procurement` / `simulate:demo-returns` / `simulate:crm` | ERP and CRM simulator — see [docs/erp-simulator.md](docs/erp-simulator.md) |
 | `npm run simulate:listen` | Simulated consumer: prints what Despachos publishes |
 
 ## Docker
@@ -117,3 +118,4 @@ Detalle técnico que no hace falta leer para levantar o entender el proyecto a a
 - **[Push notifications](docs/push-notifications.md)** — proveedores Expo/Firebase y su configuración.
 - **[Integración con Google Cloud Pub/Sub](docs/pubsub-integration.md)** — consumir un topic real, credenciales, dead-letters.
 - **[Simulador ERP](docs/erp-simulator.md)** — probar la mensajería con el ERP sin Marketplace, Almacén ni Compras reales.
+- **[Medición de disponibilidad](docs/uptime/README.md)** — sonda de salud y reporte de disponibilidad.

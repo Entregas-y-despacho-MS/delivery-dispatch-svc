@@ -5,8 +5,11 @@ import { v7 as uuidv7 } from 'uuid';
 import { buildEnvelope } from '../../plugins/messaging/envelope/message-envelope.js';
 import { OutboxService } from '../../modules/messaging/outbound-messages/services/outbox.service.js';
 import { DispatchEventsService } from '../../modules/dispatch/dispatch-events/services/dispatch-events.service.js';
+import { ORDER_DISPATCH_ACTIONS } from '../../modules/audit/order-dispatch-events/domain/order-dispatch-event-actions.js';
+import { OrderDispatchEventsService } from '../../modules/audit/order-dispatch-events/services/order-dispatch-events.service.js';
 import { DeliveryEvidencesService } from '../../modules/dispatch/delivery-evidences/services/delivery-evidences.service.js';
 import { DispatchIncidentsService } from '../../modules/dispatch/dispatch-incidents/services/dispatch-incidents.service.js';
+import { ReturnPickupPublicationService } from '../../modules/dispatch/return-pickup-publication/return-pickup-publication.service.js';
 import { loadOwnedDispatch } from './owned-dispatch.js';
 import { IncidentReasonNotFoundException } from '../../modules/catalog/incident-reasons/exceptions/incident-reason-not-found.exception.js';
 import { DispatchStatusPublicationService } from '../../modules/dispatch/dispatch-status-publication/dispatch-status-publication.service.js';
@@ -14,6 +17,7 @@ import { RegisterSupplierPickupDto } from './dto/register-supplier-pickup.dto.js
 import { ArrivedAtWarehouseDto } from './dto/arrived-at-warehouse.dto.js';
 import { ArrivedAtWarehouseResponseDto, SupplierPickupResponseDto } from './dto/supplier-pickup-response.dto.js';
 import { SupplierPickupConflictException, SupplierPickupEvidenceRequiredException, SupplierPickupSignatureRequiredException } from './exceptions/supplier-pickup.exception.js';
+import { assertNoOpenReturnPickupException } from '../return-pickup-exception/open-return-pickup-exception.js';
 
 const DISPATCH_TRANSFER_INCIDENT_REPORTED_TOPIC = 'dispatch.transfer.incident_reported';
 
@@ -36,6 +40,8 @@ export class SupplierPickupService {
         private readonly incidents: DispatchIncidentsService,
         private readonly statusPublication: DispatchStatusPublicationService,
         private readonly outbox: OutboxService,
+        private readonly orderEvents: OrderDispatchEventsService,
+        private readonly returnPickups: ReturnPickupPublicationService,
     ) {}
 
     async registerCollection(dispatchId: number, driverId: number, dto: RegisterSupplierPickupDto): Promise<SupplierPickupResponseDto> {
@@ -153,6 +159,14 @@ export class SupplierPickupService {
             },
             occurredAt,
         }, { manager });
+        await this.orderEvents.recordForDispatch(dispatchId, {
+            actor: { id: driverId, role: 'driver' },
+            action: ORDER_DISPATCH_ACTIONS.PICKUP_COLLECTED,
+            previousStatus: 'in_transit',
+            newStatus: 'picked_up_in_transit',
+            detail: { kind: SUPPLIER_PICKUP_COLLECTION_KIND, receivedBoxes: dto.receivedBoxes, quantityDifference: hasDiscrepancy, clientEventId: dto.eventId },
+            occurredAt,
+        }, { manager });
 
         if (hasDiscrepancy && reason) {
             const incidentId = uuidv7();
@@ -209,6 +223,8 @@ export class SupplierPickupService {
         if (dispatch.arrived_at_warehouse_at !== null) {
             throw new SupplierPickupConflictException('WAREHOUSE_ARRIVAL_ALREADY_REGISTERED', 'The arrival at the warehouse was already registered for this dispatch.');
         }
+        // A supplier pickup has no such report, so this only ever stops a customer return pickup.
+        await assertNoOpenReturnPickupException(manager, dispatchId);
 
         const occurredAt = new Date(dto.occurredAt);
         const [updated]: { arrived_at_warehouse_at: Date }[] = await manager.query(
@@ -221,13 +237,17 @@ export class SupplierPickupService {
             [occurredAt, dispatchId],
         );
 
-        // Status does not change here; the message is still dispatch.transfer.status_changed (informative only).
-        const outboundRecordVersion = await this.statusPublication.publishTransferUpdate(manager, {
-            dispatchId,
-            status: 'picked_up_in_transit',
-            previousStatus: 'picked_up_in_transit',
-            occurredAt,
-        });
+        // Status does not change here. A customer return pickup tells Inventory with its own message (ST-308.4, `arrived`) and no longer
+        // with the generic one, which carried the RMA as a sales order; a supplier pickup keeps dispatch.transfer.status_changed
+        // (informative only).
+        const outboundRecordVersion = dispatch.dispatch_type === 'warehouse_return_pickup'
+            ? await this.returnPickups.publishStatus(manager, { pickupDispatchId: dispatchId, status: 'arrived', changedAt: occurredAt })
+            : await this.statusPublication.publishTransferUpdate(manager, {
+                dispatchId,
+                status: 'picked_up_in_transit',
+                previousStatus: 'picked_up_in_transit',
+                occurredAt,
+            });
 
         await this.dispatchEvents.create({
             dispatchId,
