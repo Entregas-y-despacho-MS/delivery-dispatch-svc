@@ -3,13 +3,14 @@ import 'dotenv/config';
 import { types } from 'pg';
 import helmet from 'helmet';
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module.js';
 import { AppConfig } from './config/services/app.config.js';
 import { getEnvSettings } from './config/helpers/environment.js';
 import { getCorsOptions } from './config/helpers/cors.js';
 import { setupSwagger } from './config/helpers/swagger.js';
 import { logServerStatus } from './config/helpers/logger.js';
+import { productionWarnings } from './config/helpers/production-warnings.js';
 import { HttpExceptionFilter } from './shared/filters/index.js';
 import { JwtConfig } from './app/auth/config/jwt.config.js';
 import { DatabaseConfig } from './database/config/database.config.js';
@@ -79,6 +80,9 @@ async function bootstrap() {
     // Without this, SIGTERM (docker stop, a redeploy) kills the process and no onModuleDestroy runs: the outbox
     // publisher, the scheduler, Pub/Sub, Redis, the database pool and the PDF browser are never closed.
     app.enableShutdownHooks();
+
+    const configLogger = new Logger('Configuration');
+    for (const warning of productionWarnings(process.env)) configLogger.warn(warning);
 
     await app.listen(cfg.port);
 

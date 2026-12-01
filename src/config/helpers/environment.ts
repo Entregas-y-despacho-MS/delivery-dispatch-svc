@@ -9,7 +9,7 @@ interface EnvSettings {
 // Fixed per-environment settings — not env vars.
 export const environmentSettings: Record<string, EnvSettings> = {
     [EnvironmentEnum.PRODUCTION]: {
-        logger:  ['error'],
+        logger:  ['error', 'warn', 'log'],
         swagger: false,
     },
     [EnvironmentEnum.DEVELOPMENT]: {

@@ -25,4 +25,13 @@ describe('LogMailerAdapter', () => {
 
         expect(log.mock.calls[0][0]).toContain('"result":"bounced"');
     });
+
+    it('masks the addresses in production', async () => {
+        vi.stubEnv('NODE_ENV', 'production');
+        await adapter.send({ to: 'customer@example.test', subject: 'Promise', template: 'promise' });
+        vi.unstubAllEnvs();
+
+        expect(log.mock.calls[0][0]).toContain('c***@example.test');
+        expect(log.mock.calls[0][0]).not.toContain('customer@example.test');
+    });
 });
