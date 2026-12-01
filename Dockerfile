@@ -41,6 +41,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=builder /app/scripts/pubsub/publish-grupo-h-and-simulate.mjs ./scripts/pubsub/
 
 RUN groupadd -r nestjs && useradd -rm -g nestjs nestjs
+# The uploads folder (UPLOADS_DIR default) must exist in the image: a new or empty volume mounted there copies its
+# owner, and without it Docker creates the mount point as root and the service cannot save any file.
+RUN mkdir -p /app/uploads
 RUN chown -R nestjs:nestjs /app
 USER nestjs
 
