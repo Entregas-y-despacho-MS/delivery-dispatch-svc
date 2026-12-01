@@ -2,7 +2,7 @@ import { Injectable, Logger } from '@nestjs/common';
 import { SettingsService } from '../../../modules/settings/services/settings.service.js';
 import { OsrmPort } from '../../../plugins/osrm/osrm.port.js';
 import { PlanningSettingsMissingException } from '../../planning/exceptions/index.js';
-import { localDate, nextOperatingDay, previousOperatingDay } from '../../planning/domain/operating-calendar.js';
+import { localDate, previousOperatingDay, routeDayFrom } from '../../planning/domain/operating-calendar.js';
 import { loadPlanningSettings } from '../../planning/domain/planning-settings.js';
 import type { PlanVehicle } from '../../planning/domain/plan-types.js';
 import { PlanCandidatesRepository } from '../../planning/services/plan-candidates.repository.js';
@@ -62,7 +62,8 @@ export class RouteCutoffService {
         // The cutoff of a route day is the previous operating day at `route_cutoff_time`: the clock ticks
         // every day, so a run on a weekend or holiday must not close Monday early. A manual run (a demo)
         // always works on the next operating day.
-        const shiftDate = nextOperatingDay(today, settings.calendar);
+        // DEMO_SAME_DAY: `routeDayFrom` is today itself when it operates (a scheduled run still waits for D-1).
+        const shiftDate = routeDayFrom(today, settings.calendar);
         if (!manual && previousOperatingDay(shiftDate, settings.calendar) !== today) {
             return emptySummary('not_cutoff_day', null, []);
         }

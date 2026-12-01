@@ -1,3 +1,4 @@
+import { isDemoSameDay } from '../../../config/helpers/demo-same-day.js';
 import { ALERT_THRESHOLD_KEYS, ALERT_THRESHOLD_LIMITS } from '../settings.constants.js';
 
 type Rule =
@@ -105,8 +106,10 @@ export function validateSettingValue(key: string, value: string): string | null 
     if (rule.kind === 'date-list') {
         return validateList(value, key, rule.allowEmpty, isIsoDate, 'valid ISO dates (YYYY-MM-DD)');
     }
-    if (!WHOLE_NUMBER.test(value) || Number(value) < rule.min || Number(value) > rule.max) {
-        return `${key} must be a whole number of ${rule.unit} from ${rule.min} to ${rule.max}.`;
+    // DEMO_SAME_DAY: the minimum term may be D0 (same day).
+    const min = key === 'service_min_operating_days' && isDemoSameDay() ? 0 : rule.min;
+    if (!WHOLE_NUMBER.test(value) || Number(value) < min || Number(value) > rule.max) {
+        return `${key} must be a whole number of ${rule.unit} from ${min} to ${rule.max}.`;
     }
     return null;
 }

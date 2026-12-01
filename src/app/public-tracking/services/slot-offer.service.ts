@@ -1,4 +1,5 @@
 import { Injectable } from '@nestjs/common';
+import { isDemoSameDay } from '../../../config/helpers/demo-same-day.js';
 import { SettingsService } from '../../../modules/settings/services/settings.service.js';
 import { OsrmPort } from '../../../plugins/osrm/osrm.port.js';
 import { findInsertionOptions } from '../../planning/domain/insertion.js';
@@ -128,7 +129,8 @@ export class SlotOfferService {
                 });
             }
         }
-        const offers = chooseOffers(all);
+        // DEMO_SAME_DAY: today is offerable, but only the slots that start after now.
+        const offers = chooseOffers(isDemoSameDay() ? all.filter((offer) => offer.windowStart.getTime() > now.getTime()) : all);
         return { offers, unavailableReason: offers.length === 0 ? 'no_slots' : null };
     }
 

@@ -12,6 +12,8 @@ export const envValidation = Joi.object({
     // addresses/CIDR/loopback. Set it behind a reverse proxy or the per-IP limit of /public/tracking/* blocks every
     // client at once. `true` is rejected (it would let any client forge its IP). See config/helpers/trust-proxy.ts.
     TRUST_PROXY:  Joi.string().allow('').default(''),
+    // DEMO ONLY (branch demo/mismo-dia): plan and run a route the same day. Never true outside a demo.
+    DEMO_SAME_DAY: Joi.boolean().default(false),
 
     // -- Database -------------------------------------------------------------
     DB_TYPE:     Joi.string().required(),

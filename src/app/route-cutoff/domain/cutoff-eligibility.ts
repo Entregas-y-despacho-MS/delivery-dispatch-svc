@@ -6,6 +6,7 @@
  * (ST-215.4) instead of trusting `promise_firmed_at`: the task runs every few minutes, so a stop whose
  * 12 h ended a moment ago may not be firmed yet and must still enter.
  */
+import { isDemoSameDay } from '../../../config/helpers/demo-same-day.js';
 import type { CutoffEligibility, CutoffStop } from './cutoff-types.js';
 
 /**
@@ -24,6 +25,8 @@ export function classifyStop(stop: ClassifiableStop, now: Date, windowMinutes: n
     if (stop.dispatch.status === 'pickup_scheduled' || stop.dispatch.dispatchType === 'supplier_pickup') return 'pickup';
     // Never approved: the customer was told nothing, so there is no promise to keep (§5.3).
     if (stop.dispatch.status !== 'scheduled') return 'no_promise';
+    // DEMO_SAME_DAY: the customer's window is closed by the demo cutoff itself, not by 12 h of silence.
+    if (isDemoSameDay()) return 'window_elapsed';
     // Approved but no valid notice yet (the email bounced): the customer's clock never started.
     if (!stop.promiseNotifiedAt) return 'window_open';
     const windowEnd = stop.promiseNotifiedAt.getTime() + windowMinutes * 60_000;

@@ -13,7 +13,7 @@ import {
 import { findCheapestInsertion, sequenceByInsertion } from '../domain/insertion.js';
 import { composeBatches, type DurationLookup } from '../domain/proximity-split.js';
 import type { SimParams, SimResult, SimStop } from '../domain/route-simulation.js';
-import { buildSimParams } from '../domain/sim-params.js';
+import { buildSimParams, fromNowIfSameDay } from '../domain/sim-params.js';
 import { fitsVehicle } from '../domain/vehicle-selection.js';
 import { toLocalMoment } from '../../scheduler/domain/task-schedule.js';
 import type {
@@ -82,10 +82,11 @@ export class InsertionLotPlanner extends LotPlanner {
         const matrices = await this.loadMatrices(input, waiting, openStates);
 
         const warehousesById = new Map(input.warehouses.map((warehouse) => [warehouse.warehouseId, warehouse]));
-        const simParams = (matrix: ZoneMatrix, supplierPickup = false, warehouseId?: number): SimParams => {
+        const simParams = (matrix: ZoneMatrix, supplierPickup = false, warehouseId?: number, date?: string): SimParams => {
             const warehouse = warehouseId === undefined ? undefined : warehousesById.get(warehouseId);
-            const base = buildSimParams(settings, (from, to) =>
+            const planned = buildSimParams(settings, (from, to) =>
                 matrix.durations[from === null ? 0 : matrix.indexOf.get(from)!][matrix.indexOf.get(to)!]);
+            const base = date === undefined ? planned : fromNowIfSameDay(planned, date, input.now);
             const receptionEndMinute = warehouse?.receptionEndTime
                 ? minutesOfDay(warehouse.receptionEndTime.slice(0, 5))
                 : base.routeEndMinute;
@@ -152,7 +153,7 @@ export class InsertionLotPlanner extends LotPlanner {
             for (const [key, items] of groups) {
                 const first = items[0].dispatch;
                 const matrix = matrices.get(key)!;
-                const params = simParams(matrix, first.dispatchType === 'supplier_pickup', first.warehouseId);
+                const params = simParams(matrix, first.dispatchType === 'supplier_pickup', first.warehouseId, date);
                 const byId = new Map(items.map((item) => [item.dispatch.dispatchId, item]));
                 const queueOrder = new Map(items.map((item) => [item.dispatch.dispatchId, item.order]));
                 const planned: number[] = [];

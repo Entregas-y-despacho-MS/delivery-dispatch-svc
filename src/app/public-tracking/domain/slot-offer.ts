@@ -6,6 +6,7 @@
  * allows. Whether the route stays feasible (windows of notified stops, vehicle, capacity) is decided by the same
  * simulation the plan generator uses for a late order; this module only filters and presents.
  */
+import { isDemoSameDay } from '../../../config/helpers/demo-same-day.js';
 import {
     addDays, cutoffBefore, localDate, localInstant, operatingDayAfter, type OperatingCalendar,
 } from '../../planning/domain/operating-calendar.js';
@@ -50,6 +51,8 @@ export function batchIsOfferable(batch: OpenBatch, rules: OfferRules, range: Dat
     const { cutoffAt } = cutoffBefore(batch.shiftDate, rules.routeCutoffTime, rules.calendar);
     if (rules.now.getTime() >= cutoffAt.getTime()) return false;
 
+    // DEMO_SAME_DAY: the warehouse prepares on the spot, so the lead time before its end of day is not checked.
+    if (isDemoSameDay()) return true;
     // A promise the warehouse cannot prepare must not be firmed: the lead time has to fit before it finishes.
     const prepEndsAt = localInstant(batch.shiftDate, rules.prepEndTime);
     return rules.now.getTime() + rules.prepLeadMinutes * 60_000 <= prepEndsAt.getTime();

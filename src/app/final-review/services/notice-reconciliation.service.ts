@@ -1,6 +1,6 @@
 import { Injectable, Logger } from '@nestjs/common';
 import { SettingsService } from '../../../modules/settings/services/settings.service.js';
-import { addDays, localDate, nextOperatingDay } from '../../planning/domain/operating-calendar.js';
+import { addDays, localDate, routeDayFrom } from '../../planning/domain/operating-calendar.js';
 import { nearestMinute } from '../../scheduler/domain/task-schedule.js';
 import type { ScheduledTaskContext } from '../../scheduler/ports/scheduled-task.js';
 import { loadFinalReviewSettings, reminderInstant } from '../domain/final-review-timeline.js';
@@ -59,7 +59,7 @@ export class NoticeReconciliationService {
         const now = nearestMinute(context.startedAt);
         const today = localDate(now);
         const from = addDays(today, -1);
-        const to = nextOperatingDay(today, settings.calendar);
+        const to = routeDayFrom(today, settings.calendar);
         summary.from = from;
         summary.to = to;
 

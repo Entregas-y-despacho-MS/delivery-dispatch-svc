@@ -1,3 +1,5 @@
+import { isDemoSameDay } from '../../../../config/helpers/demo-same-day.js';
+
 const BUSINESS_TIME_ZONE = 'America/La_Paz';
 
 export interface ServiceTerm {
@@ -27,13 +29,15 @@ export function calculateServiceTerm(
     const confirmed = new Date(confirmedAt);
     if (Number.isNaN(confirmed.getTime())) throw new Error('Invalid commercial confirmation date.');
     if (!Number.isInteger(minimumOperatingDays) || !Number.isInteger(maximumOperatingDays)
-        || minimumOperatingDays < 1 || maximumOperatingDays < minimumOperatingDays
+        || minimumOperatingDays < (isDemoSameDay() ? 0 : 1) || maximumOperatingDays < minimumOperatingDays
         || workingDays.size === 0) throw new Error('Invalid service term settings.');
 
     const date = new Date(`${localDate(confirmed)}T00:00:00.000Z`);
     let elapsed = 0;
     let earliestDate = '';
     let latestDate = '';
+    // DEMO_SAME_DAY: a minimum of 0 means D0, the confirmation date itself.
+    if (minimumOperatingDays === 0) earliestDate = localDate(confirmed);
     // More than a year without an operating day is a configuration error, not an endless loop.
     for (let day = 0; day < 366 && elapsed < maximumOperatingDays; day++) {
         date.setUTCDate(date.getUTCDate() + 1);

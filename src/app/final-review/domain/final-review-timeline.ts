@@ -8,12 +8,13 @@
  *   D   `final_review_escalation_time`  still not approved → case 5.2 and a risk notice.
  * There is no automatic approval at any point.
  */
+import { isDemoSameDay } from '../../../config/helpers/demo-same-day.js';
 import { validateSettingValue } from '../../../modules/settings/utils/setting-value.validator.js';
 import {
     isOperatingDay,
     localDate,
     localInstant,
-    nextOperatingDay,
+    routeDayFrom,
     previousOperatingDay,
     type OperatingCalendar,
 } from '../../planning/domain/operating-calendar.js';
@@ -115,7 +116,9 @@ export function shiftDateOfMilestone(
 ): string | null {
     const today = localDate(now);
     if (milestone === 'escalation') return isOperatingDay(today, calendar) ? today : null;
-    const shiftDate = nextOperatingDay(today, calendar);
+    const shiftDate = routeDayFrom(today, calendar);
+    // DEMO_SAME_DAY: the route day is today, so there is no D-1 to wait for.
+    if (isDemoSameDay()) return shiftDate;
     return previousOperatingDay(shiftDate, calendar) === today ? shiftDate : null;
 }
 

@@ -7,6 +7,7 @@
  * confirmed; Dk is the k-th operating day strictly after D0. The company only promises D2 or D3, never
  * D0, D1 or D4. D2 is offered only when the customer window of 12 h can expire before the cutoff of D-1.
  */
+import { isDemoSameDay } from '../../../config/helpers/demo-same-day.js';
 import { toLocalMoment } from '../../scheduler/domain/task-schedule.js';
 
 /** The operating timezone: every local date and hour of the planning is read in it. */
@@ -86,6 +87,15 @@ export function nextOperatingDay(date: string, calendar: OperatingCalendar): str
     return cursor;
 }
 
+/**
+ * The route day a cutoff / final review / notice sweep works on at local date `today`: the next operating day
+ * (D-1 rule). DEMO_SAME_DAY: today itself when it operates, so what was planned today runs today.
+ */
+export function routeDayFrom(today: string, calendar: OperatingCalendar): string {
+    if (isDemoSameDay() && isOperatingDay(today, calendar)) return today;
+    return nextOperatingDay(today, calendar);
+}
+
 /** The last operating day strictly before `date`. */
 export function previousOperatingDay(date: string, calendar: OperatingCalendar): string {
     assertCalendarHasOperatingDays(calendar);
@@ -115,6 +125,8 @@ export function localDate(instant: Date): string {
 
 /** Cutoff that applies to `date`: the previous operating day at `route_cutoff_time`. */
 export function cutoffBefore(date: string, routeCutoffTime: string, calendar: OperatingCalendar): DayCutoff {
+    // DEMO_SAME_DAY: the cutoff is run by hand on the route day itself, so it never closes before that day ends.
+    if (isDemoSameDay()) return { cutoffDate: date, cutoffAt: localInstant(date, '23:59') };
     const cutoffDate = previousOperatingDay(date, calendar);
     return { cutoffDate, cutoffAt: localInstant(cutoffDate, routeCutoffTime) };
 }
@@ -137,12 +149,16 @@ export function evaluateCandidateDates(
     for (let k = rules.minOperatingDays; k <= rules.maxOperatingDays; k++) {
         const date = operatingDayAfter(d0, k, calendar);
         const { cutoffDate, cutoffAt } = cutoffBefore(date, rules.routeCutoffTime, calendar);
+        // DEMO_SAME_DAY: D0 is a candidate; it only needs to be an operating day that is not already in the past.
+        const viable = isDemoSameDay()
+            ? isOperatingDay(date, calendar) && date >= localDate(now)
+            : customerWindowEnd <= cutoffAt.getTime();
         candidates.push({
             operatingDay: k,
             date,
             cutoffDate,
             cutoffAt,
-            viable: customerWindowEnd <= cutoffAt.getTime(),
+            viable,
         });
     }
     return candidates;

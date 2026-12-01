@@ -1,6 +1,7 @@
 import { Injectable } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { EnvironmentEnum } from '../../shared/enums/index.js';
+import { setDemoSameDay } from '../helpers/demo-same-day.js';
 import { parseTrustProxy, TrustProxySetting } from '../helpers/trust-proxy.js';
 
 @Injectable()
@@ -11,8 +12,12 @@ export class AppConfig {
     readonly corsOrigins:  string;
     readonly trustProxy:   TrustProxySetting;
     readonly isProduction: boolean;
+    /** DEMO ONLY: plan and run a route the same day. Default false. */
+    readonly demoSameDay:  boolean;
 
     constructor(cfg: ConfigService) {
+        this.demoSameDay  = cfg.get<boolean>('DEMO_SAME_DAY') === true;
+        setDemoSameDay(this.demoSameDay);
         this.nodeEnv      = cfg.get<string>('NODE_ENV')!;
         this.port         = cfg.get<number>('PORT')!;
         this.apiPrefix    = cfg.get<string>('API_PREFIX')!;
