@@ -76,6 +76,10 @@ async function bootstrap() {
 
     app.useGlobalFilters(new HttpExceptionFilter());
 
+    // Without this, SIGTERM (docker stop, a redeploy) kills the process and no onModuleDestroy runs: the outbox
+    // publisher, the scheduler, Pub/Sub, Redis, the database pool and the PDF browser are never closed.
+    app.enableShutdownHooks();
+
     await app.listen(cfg.port);
 
     const jwtCfg = app.get(JwtConfig,      { strict: false });
