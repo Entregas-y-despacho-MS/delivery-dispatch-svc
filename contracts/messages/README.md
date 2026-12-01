@@ -145,7 +145,11 @@ responde se aplican los reintentos de «Publicación y entrega».
   `POST /outbound-messages/:messageId/requeue`, cuando la causa ya se corrigió: es **el mismo mensaje** (mismo `messageId` y
   payload), así que CRM no recibe un estado duplicado y, por `recordVersion`, uno que llegue tarde no revierte uno más nuevo.
   Si la causa sigue, el mensaje vuelve a `failed` en segundos. La acción queda en la auditoría administrativa
-  (`outbound_message.requeued`).
+  (`outbound_message.requeued`). Cuando la misma causa dejó `failed` a muchos mensajes (un tópico creado tarde, un rol concedido
+  tarde), `POST /outbound-messages/requeue` los reprocesa **por lote**: body opcional `type` (solo los de ese tópico) y `limit`
+  (100 por defecto, 200 como máximo); toma los más antiguos primero, con las mismas garantías del reproceso individual, y responde
+  `requeued`, `remaining` (cuántos `failed` quedan con ese filtro: repetir la llamada mientras sea mayor que 0) y la lista. Sin
+  ningún `failed` responde 200 con `requeued: 0`. Se audita con la misma acción (`operation: batch`).
 
 ### Qué flujo emite cada estado
 
@@ -230,7 +234,8 @@ No hay interoperabilidad real confirmada con el Inventarios de otro equipo.
 
 - **Outbox** (mensajes de Despachos): reintentos de «Publicación y entrega»; vencidos, o ante un rechazo permanente del
   broker (el tópico no existe, falta el rol), el mensaje queda `failed` con alerta, y un coordinador lo reprocesa con
-  `POST /outbound-messages/:messageId/requeue` cuando la causa se corrige. La suscripción y su dead-letter los crea quien consume.
+  `POST /outbound-messages/:messageId/requeue` (o, si son muchos, `POST /outbound-messages/requeue` por lote) cuando la causa se
+  corrige. La suscripción y su dead-letter los crea quien consume.
 - **Dead-letter** (mensajes de Inventarios): el que no cumple el esquema va ahí con el detalle; el que falla al
   procesarse se reintenta y, agotadas las entregas de la suscripción (5 en el entorno local), también.
 - Para un tópico sin consumidor, el entorno local crea la suscripción y los mensajes quedan retenidos sin procesar.
@@ -295,7 +300,7 @@ completo; si después del tercer intento el pedido continúa incompleto, emite e
 `dispatch.change_requires_attention` con `changeType: incomplete_order` y el `salesOrderId`.
 
 - **Entrega al menos una vez.** Despachos publica por una *outbox* y puede enviar el mismo `messageId` más de una vez (un reintento tras un fallo de confirmación, o una instancia que retoma un mensaje). Quien consume debe ignorar un `messageId` ya procesado y un `recordVersion` menor o igual al almacenado.
-- **Reintentos de los mensajes salientes** (D-54 de `decisiones-planificacion-semiautomatica.md`): si el broker no responde, se reintenta tras 1 s, 2 s y 4 s y luego cada minuto, hasta 4 horas desde que se encoló. Al tercer fallo queda una alerta de demora en la auditoría técnica; vencidas las 4 horas, el mensaje queda `failed` con otra alerta y no se reintenta solo. Un rechazo permanente del broker (el tópico no existe, falta el rol de publicador) deja el mensaje `failed` en el primer intento. Un coordinador reprocesa un `failed` con `POST /outbound-messages/:messageId/requeue` una vez corregida la causa.
+- **Reintentos de los mensajes salientes** (D-54 de `decisiones-planificacion-semiautomatica.md`): si el broker no responde, se reintenta tras 1 s, 2 s y 4 s y luego cada minuto, hasta 4 horas desde que se encoló. Al tercer fallo queda una alerta de demora en la auditoría técnica; vencidas las 4 horas, el mensaje queda `failed` con otra alerta y no se reintenta solo. Un rechazo permanente del broker (el tópico no existe, falta el rol de publicador) deja el mensaje `failed` en el primer intento. Un coordinador reprocesa un `failed` con `POST /outbound-messages/:messageId/requeue` una vez corregida la causa, o varios a la vez con `POST /outbound-messages/requeue` (`type` y `limit` opcionales).
 - **Mensajes entrantes inválidos** van a `<tópico>.dead-letter` con `{ originalTopic, rejectedAt, errors, message }`. Si el emisor corrige el mensaje y lo reenvía con el **mismo** `messageId`, se procesa (el rechazo no «quema» el identificador).
 
 ## Decisiones de contrato

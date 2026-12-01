@@ -164,7 +164,8 @@ export class SettingsService implements OnModuleInit, OnModuleDestroy {
             };
         });
 
-        await this.cacheSnapshot(result.settings, result.version);
+        // The snapshot of an update replaces what every reader trusts: it is attempted even with the cache breaker open.
+        await this.cacheSnapshot(result.settings, result.version, true);
         return {
             settings: keys.map((key) => this.toDto(returnDto, result.settings.find((setting) => setting.key === key)!)),
             version:  result.version,
@@ -223,12 +224,12 @@ export class SettingsService implements OnModuleInit, OnModuleDestroy {
         await this.cacheSnapshot(settings);
     }
 
-    private async cacheSnapshot(settings: Setting[], knownVersion?: number): Promise<void> {
+    private async cacheSnapshot(settings: Setting[], knownVersion?: number, always = false): Promise<void> {
         const versionSetting = settings.find(({ key }) => key === SETTINGS_VERSION_KEY);
         const version = knownVersion ?? (versionSetting ? (/^\d+$/.test(versionSetting.value) ? Number(versionSetting.value) : null) : 0);
         if (version === null) return;
         try {
-            await this.cache.setIfNewer(SETTINGS_CACHE_KEY, version, JSON.stringify({ version, settings } satisfies SettingsSnapshot));
+            await this.cache.setIfNewer(SETTINGS_CACHE_KEY, version, JSON.stringify({ version, settings } satisfies SettingsSnapshot), { always });
         } catch (error) {
             if (!(error instanceof CacheUnavailableException)) this.logger.warn('Could not update the settings cache.');
         }

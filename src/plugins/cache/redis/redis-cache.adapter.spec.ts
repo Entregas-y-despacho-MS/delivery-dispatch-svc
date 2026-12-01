@@ -172,4 +172,71 @@ describe('RedisCacheAdapter circuit breaker', () => {
 
         expect(vi.getTimerCount()).toBe(0);
     });
+
+    describe('writes that invalidate are not skipped by the breaker (review of the PR)', () => {
+        it('a delete is attempted while the breaker is open, even if Redis already came back, and answering closes the breaker', async () => {
+            await trip();
+            fakeClient.del.mockResolvedValueOnce(1);
+
+            await expect(cache.delete('stale')).resolves.toBeUndefined();
+
+            expect(fakeClient.del).toHaveBeenCalledWith('stale');
+            fakeClient.get.mockResolvedValueOnce('fresh');
+            await expect(cache.get('k')).resolves.toBe('fresh');
+        });
+
+        it('setIfNewer with `always` is attempted while the breaker is open; without it, it is skipped like any fill', async () => {
+            await trip();
+            fakeClient.eval.mockResolvedValue(1);
+
+            await expect(cache.setIfNewer('snapshot', 3, '{}')).rejects.toBeInstanceOf(CacheUnavailableException);
+            expect(fakeClient.eval).not.toHaveBeenCalled();
+
+            await expect(cache.setIfNewer('snapshot', 3, '{}', { always: true })).resolves.toBeUndefined();
+            expect(fakeClient.eval).toHaveBeenCalledTimes(1);
+        });
+
+        it('what is not an invalidation stays skipped: reads, fills and counters', async () => {
+            await trip();
+            fakeClient.get.mockClear();
+            fakeClient.eval.mockResolvedValue(1);
+
+            await expect(cache.get('k')).rejects.toBeInstanceOf(CacheUnavailableException);
+            await expect(cache.setWithTtl('k', 'v', 60)).rejects.toBeInstanceOf(CacheUnavailableException);
+            await expect(cache.increment('k', 60)).rejects.toBeInstanceOf(CacheUnavailableException);
+
+            expect(fakeClient.get).not.toHaveBeenCalled();
+            expect(fakeClient.set).not.toHaveBeenCalled();
+            expect(fakeClient.eval).not.toHaveBeenCalled();
+        });
+
+        it('a delete that times out while the breaker is open waits its limit once and keeps the breaker open', async () => {
+            await trip();
+            fakeClient.del.mockImplementationOnce(never);
+            const started = Date.now();
+
+            const outcome = expect(cache.delete('stale')).rejects.toBeInstanceOf(CacheUnavailableException);
+            await vi.advanceTimersByTimeAsync(COMMAND_TIMEOUT_MS);
+            await outcome;
+            fakeClient.get.mockClear();
+
+            expect(Date.now() - started).toBe(COMMAND_TIMEOUT_MS);
+            await expect(cache.get('k')).rejects.toBeInstanceOf(CacheUnavailableException);
+            expect(fakeClient.get).not.toHaveBeenCalled();
+        });
+
+        it('a delete does not use up the single test command of a half open breaker', async () => {
+            await trip();
+            await vi.advanceTimersByTimeAsync(BREAKER_OPEN_MS);
+            let release!: (value: string) => void;
+            fakeClient.get.mockImplementationOnce(() => new Promise<string>((resolve) => { release = resolve; }));
+            fakeClient.del.mockResolvedValueOnce(1);
+
+            const probe = cache.get('probe');
+            await expect(cache.delete('stale')).resolves.toBeUndefined();
+            release('alive');
+
+            await expect(probe).resolves.toBe('alive');
+        });
+    });
 });

@@ -1,6 +1,6 @@
 import { Injectable, Logger, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 import { createClient, RedisClientType } from 'redis';
-import { CacheService } from '../cache.port.js';
+import { CacheService, type CacheWriteOptions } from '../cache.port.js';
 import { CacheUnavailableException } from '../exceptions/index.js';
 import { RedisCacheConfig } from './redis-cache.config.js';
 
@@ -61,19 +61,20 @@ export class RedisCacheAdapter extends CacheService implements OnModuleInit, OnM
         });
     }
 
-    async setIfNewer(key: string, version: number, value: string): Promise<void> {
+    async setIfNewer(key: string, version: number, value: string, options: CacheWriteOptions = {}): Promise<void> {
         await this.guard(async () => {
             await this.client.eval(
                 'local v=redis.call("GET",KEYS[1]); if v then local ok,d=pcall(cjson.decode,v); if ok and tonumber(d.version) and tonumber(d.version)>tonumber(ARGV[1]) then return 0 end end; redis.call("SET",KEYS[1],ARGV[2]); return 1',
                 { keys: [key], arguments: [String(version), value] },
             );
-        });
+        }, options.always === true);
     }
 
     async delete(key: string): Promise<void> {
+        // An invalidation: skipping it would leave the old value in Redis, without any error, until its TTL. Always attempted.
         await this.guard(async () => {
             await this.client.del(key);
-        });
+        }, true);
     }
 
     async setWithTtl(key: string, value: string, ttlSeconds: number): Promise<void> {
@@ -111,10 +112,15 @@ export class RedisCacheAdapter extends CacheService implements OnModuleInit, OnM
      * is let through to test Redis (the others still fail at once until it answers): if it answers the breaker closes, if it
      * times out again it reopens. A Redis error that is not a timeout does not open it: the client reconnects by itself and
      * `isReady` already makes the commands fail at once while it is down.
+     *
+     * What the breaker skips is only what costs a miss: reads, fills, counters and the like. A write that invalidates or replaces
+     * what other readers trust (`delete`, and `setIfNewer` with `always`) passes `bypassBreaker`: it is attempted even while the
+     * breaker is open, because skipping it would leave a stale value in Redis with no error to show for it, even if Redis is
+     * already back. If it answers, the breaker closes (Redis is alive); if it times out, the breaker opens again.
      */
-    private async guard<T>(operation: () => Promise<T>): Promise<T> {
+    private async guard<T>(operation: () => Promise<T>, bypassBreaker = false): Promise<T> {
         if (!this.client.isReady) throw new CacheUnavailableException();
-        const isProbe = this.admit();
+        const isProbe = bypassBreaker ? false : this.admit();
         let timer: NodeJS.Timeout | undefined;
         let timedOut = false;
         try {

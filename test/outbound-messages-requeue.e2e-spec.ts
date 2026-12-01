@@ -59,7 +59,9 @@ describe('requeue of an outbound message (ST-299.3)', () => {
         const id = await outboxRow('failed');
         await h.call('post', `/outbound-messages/${id}/requeue`, h.users.coordinator.token).response;
 
-        await h.app.get(OutboxPublisherService).publishPending();
+        // The publisher takes a batch (OUTBOX_BATCH_SIZE, 20) of the OLDEST due messages, and the other suites leave due messages in the shared
+        // database that nothing publishes (the scheduler is off), so this row may not be in the first batch: poll until it goes out.
+        for (let poll = 0; poll < 100 && (await rowOf(id)).status !== 'sent'; poll++) await h.app.get(OutboxPublisherService).publishPending();
 
         expect(await rowOf(id)).toMatchObject({ status: 'sent' });
         expect(await h.db.query('SELECT 1 FROM outbound_messages WHERE message_id = $1', [id])).toHaveLength(1);
