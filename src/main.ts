@@ -1,14 +1,16 @@
 import 'dotenv/config';
 
 import { types } from 'pg';
+import helmet from 'helmet';
 import { NestFactory } from '@nestjs/core';
-import { ValidationPipe } from '@nestjs/common';
+import { Logger, ValidationPipe } from '@nestjs/common';
 import { AppModule } from './app.module.js';
 import { AppConfig } from './config/services/app.config.js';
 import { getEnvSettings } from './config/helpers/environment.js';
 import { getCorsOptions } from './config/helpers/cors.js';
 import { setupSwagger } from './config/helpers/swagger.js';
 import { logServerStatus } from './config/helpers/logger.js';
+import { productionWarnings } from './config/helpers/production-warnings.js';
 import { HttpExceptionFilter } from './shared/filters/index.js';
 import { JwtConfig } from './app/auth/config/jwt.config.js';
 import { DatabaseConfig } from './database/config/database.config.js';
@@ -21,6 +23,18 @@ async function bootstrap() {
 
     const app = await NestFactory.create(AppModule, { logger });
     const cfg = app.get(AppConfig);
+
+    // Swagger UI relies on inline scripts/styles that helmet's default Content-Security-Policy blocks;
+    // it's only ever enabled outside production (see getEnvSettings), so the CSP is skipped there and
+    // kept at its full default everywhere Swagger is off, production included.
+    //
+    // crossOriginResourcePolicy defaults to 'same-origin', which would make the browser block an
+    // <img>/<iframe> on the web portal (a different origin) pointing at a PDF or an uploaded evidence
+    // file served here; CORS (enableCors below) already governs cross-origin fetch()/XHR separately.
+    app.use(helmet({
+        contentSecurityPolicy:   swagger ? false : undefined,
+        crossOriginResourcePolicy: { policy: 'cross-origin' },
+    }));
 
     app.setGlobalPrefix(cfg.apiPrefix);
 
@@ -62,6 +76,13 @@ async function bootstrap() {
     }));
 
     app.useGlobalFilters(new HttpExceptionFilter());
+
+    // Without this, SIGTERM (docker stop, a redeploy) kills the process and no onModuleDestroy runs: the outbox
+    // publisher, the scheduler, Pub/Sub, Redis, the database pool and the PDF browser are never closed.
+    app.enableShutdownHooks();
+
+    const configLogger = new Logger('Configuration');
+    for (const warning of productionWarnings(process.env)) configLogger.warn(warning);
 
     await app.listen(cfg.port);
 

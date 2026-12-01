@@ -6,6 +6,8 @@ import { JwtService } from '@nestjs/jwt';
 import { ConfigService } from '@nestjs/config';
 import { EventEmitter2 } from '@nestjs/event-emitter';
 import { Server, Socket } from 'socket.io';
+import type { IncomingMessage } from 'node:http';
+import { isOriginAllowed } from '../../config/helpers/cors.js';
 import type { JwtPayload } from '../../app/auth/strategies/jwt.strategy.js';
 import type { RoleEnum } from '../../shared/enums/index.js';
 import { SOCKET_CONNECTED_EVENT } from './events/socket-connected.event.js';
@@ -14,7 +16,19 @@ import { SOCKET_CONNECTED_EVENT } from './events/socket-connected.event.js';
 // before NestJS DI is ready. dotenv is already loaded by main.ts at this point.
 const NAMESPACE = process.env.WEBSOCKET_NAMESPACE ?? 'app';
 
-@WebSocketGateway({ cors: { origin: '*' }, namespace: NAMESPACE })
+// Same list as the HTTP API, read on each request. `cors` only covers the polling transport: browsers do not apply
+// CORS to a WebSocket upgrade, so `allowRequest` is what rejects it.
+const originAllowed = (origin: string | undefined): boolean => isOriginAllowed(origin, process.env.CORS_ORIGINS || '*');
+
+@WebSocketGateway({
+    cors: {
+        origin: (origin: string | undefined, callback: (error: Error | null, allow: boolean) => void) =>
+            callback(null, originAllowed(origin)),
+    },
+    allowRequest: (request: IncomingMessage, callback: (error: string | null, success: boolean) => void) =>
+        callback(null, originAllowed(request.headers.origin)),
+    namespace: NAMESPACE,
+})
 export class SocketGateway implements OnGatewayConnection, OnGatewayDisconnect {
     @WebSocketServer()
     server: Server;
